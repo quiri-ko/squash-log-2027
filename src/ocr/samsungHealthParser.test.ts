@@ -186,3 +186,19 @@ pb 4 스쿼시
   assert.equal(items[1].calories, 546);
   assert.equal(items[1].needsReview, false);
 });
+
+test('5자리 무콜론 타이머(10248 546 kcal) 및 종목-시간 사이 빈 줄 분리 방지', () => {
+  const raw = `12월 22일 (화)
+스쿼시
+
+10248 546 kcal · 오후 12:11`;
+
+  const items = parseSamsungHealthOcr(raw, 2026);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].date, '2026-12-22');
+  assert.equal(items[0].sportLabel, '스쿼시');
+  assert.equal(items[0].durationMinutes, 63);
+  assert.equal(items[0].calories, 546);
+  assert.equal(items[0].startTime, '12:11');
+  assert.equal(items[0].needsReview, true);
+});

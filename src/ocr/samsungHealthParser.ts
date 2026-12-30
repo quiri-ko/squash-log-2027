@@ -112,9 +112,9 @@ function parseDateHeader(
   return null;
 }
 
-const PM_MERIDIEM_RE = /^(?:오후|고후|모후|오두|PM)$/i;
-const AM_MERIDIEM_RE = /^(?:오전|고전|모전|AM)$/i;
-const MERIDIEM_SRC = '(?:오전|오후|고후|모후|오두|고전|모전|AM|PM)';
+const PM_MERIDIEM_RE = /^(?:오후|고후|모후|오루|오두|우후|PM)$/i;
+const AM_MERIDIEM_RE = /^(?:오전|고전|모전|우전|AM)$/i;
+const MERIDIEM_SRC = '(?:오전|오후|고후|모후|오루|오두|우후|고전|모전|우전|AM|PM)';
 
 function to24Hour(hour: number, meridiem?: string): number | null {
   if (!meridiem) {
@@ -332,8 +332,10 @@ function extractDuration(
     }
   }
 
-  // 5-3) 콜론이 누락/변형된 타이머 (예: '1:07:40' -> '107:40' 또는 '1007-40')
-  const hmmss = cleanedAfterTime.match(/\b([1-4])0?([0-5]\d)[:\-]([0-5]\d)\b/);
+  // 5-3) 콜론이 누락/변형된 타이머 (예: '1:07:40' -> '107:40', '1007-40', '10248 546 kcal')
+  const hmmss =
+    cleanedAfterTime.match(/\b([1-4])0?([0-5]\d)[:\-]([0-5]\d)\b/) ??
+    cleanedAfterTime.match(/\b([1-4])([0-5]\d)([0-5]\d)(?=\s+\d{1,4}(?:,\d{3})?\s*(?:kcal|keal|cal))/i);
   if (hmmss) {
     const mins = Number(hmmss[1]) * 60 + Number(hmmss[2]) + (Number(hmmss[3]) >= 30 ? 1 : 0);
     return {
@@ -500,7 +502,9 @@ export function parseSamsungHealthOcr(rawText: string, fallbackYear: number): Oc
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) {
-      flush();
+      if (current && (current.hasDuration || current.hasStartTime || current.sport === 'excluded')) {
+        flush();
+      }
       continue;
     }
 

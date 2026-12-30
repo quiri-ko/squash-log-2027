@@ -18,6 +18,7 @@ import {
   SAMPLE_SAMSUNG_HEALTH_OCR,
 } from '../ocr/samsungHealthParser';
 import type { OcrParsedItem } from '../ocr/samsungHealthParser';
+import { recognizeSamsungHealthImage } from '../ocr/samsungHealthLayoutOcr';
 import type { MatchType, Opponent, Venue, WorkoutSession } from '../types/squash';
 
 export interface BatchWorkoutInput {
@@ -45,74 +46,6 @@ const OCR_TIMEOUT_MS = 45000;
 
 function dupKey(date: string, startTime: string | undefined, durationMinutes: number | undefined): string {
   return `${date}|${startTime ?? ''}|${durationMinutes ?? ''}`;
-}
-
-function mapOcrProgress(status: string, progress: number): { pct: number; label: string } {
-  const p = Math.max(0, Math.min(1, progress));
-  if (status.includes('loading tesseract core')) {
-    return { pct: Math.round(5 + p * 15), label: 'OCR 엔진 로딩 중...' };
-  }
-  if (status.includes('initializing tesseract')) {
-    return { pct: Math.round(20 + p * 8), label: '엔진 초기화 중...' };
-  }
-  if (status.includes('loading language')) {
-    return { pct: Math.round(28 + p * 30), label: '한국어/영어 데이터 로딩 중...' };
-  }
-  if (status.includes('initializing api')) {
-    return { pct: Math.round(58 + p * 7), label: '인식 준비 중...' };
-  }
-  if (status.includes('recognizing text')) {
-    return { pct: Math.round(65 + p * 34), label: '텍스트 인식 중...' };
-  }
-  return { pct: Math.round(5 + p * 10), label: 'OCR 인식 중...' };
-}
-
-/** 작은/모바일 스크린샷 2배 확대 + 컬러·회색 텍스트(오후 시각·파란 시간·보라 칼로리) 선명화 */
-async function preprocessImageForOcr(file: File): Promise<Blob | File> {
-  try {
-    if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
-      return file;
-    }
-    const bitmap = await createImageBitmap(file);
-    try {
-      const targetScale = bitmap.width < 1200 ? Math.min(2, 2200 / bitmap.width) : 1;
-      const maxDim = 2400;
-      const clampScale = Math.min(targetScale, maxDim / Math.max(bitmap.width, bitmap.height));
-      const w = Math.max(1, Math.round(bitmap.width * clampScale));
-      const h = Math.max(1, Math.round(bitmap.height * clampScale));
-
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return file;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, w, h);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(bitmap, 0, 0, w, h);
-
-      const img = ctx.getImageData(0, 0, w, h);
-      const d = img.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const v = Math.min(d[i], d[i + 1], d[i + 2]);
-        const out = v >= 232 ? 255 : Math.max(0, Math.round(Math.pow(v / 232, 2.6) * 180));
-        d[i] = out;
-        d[i + 1] = out;
-        d[i + 2] = out;
-      }
-      ctx.putImageData(img, 0, 0);
-
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/png'),
-      );
-      return blob ?? file;
-    } finally {
-      bitmap.close();
-    }
-  } catch {
-    return file;
-  }
 }
 
 export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Props) {
@@ -191,99 +124,33 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
     setOcrStage('OCR 엔진 준비 중...');
     setRawText('');
     setItems([]);
-    showToast('이미지에서 운동 기록을 인식하는 중입니다...');
+    showToast('삼성 헬스 카드 레이아웃을 분석하고 있습니다...');
 
-    let worker: {
-      setParameters: (p: Record<string, string>) => Promise<unknown>;
-      recognize: (img: Blob | File) => Promise<{ data: { text: string } }>;
-      terminate: () => Promise<unknown>;
-    } | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      const [tessMod, processed] = await Promise.all([
-        import('tesseract.js'),
-        preprocessImageForOcr(file),
-      ]);
-      if (jobId !== jobIdRef.current) return;
-
-      const createWorkerFn =
-        tessMod.createWorker ??
-        (tessMod as unknown as { default?: { createWorker?: typeof tessMod.createWorker } }).default
-          ?.createWorker;
-      if (typeof createWorkerFn !== 'function') {
-        throw new Error('OCR 엔진을 불러오지 못했습니다.');
-      }
-
-      const base = `${window.location.origin}${import.meta.env.BASE_URL}tesseract`;
-
-      const ocrPromise = (async () => {
-        let workerErr: Error | null = null;
-        const w = await createWorkerFn('kor+eng', 1, {
-          workerPath: `${base}/worker.min.js`,
-          workerBlobURL: false,
-          corePath: base,
-          langPath: `${base}/lang`,
-          logger: (m: { status?: string; progress?: number }) => {
-            if (jobId !== jobIdRef.current) return;
-            const { pct, label } = mapOcrProgress(m.status ?? '', m.progress ?? 0);
-            setOcrStage(label);
-            setProgress((prev) => Math.max(prev, pct));
-          },
-          errorHandler: (err: unknown) => {
-            workerErr = err instanceof Error ? err : new Error(String(err));
-          },
-        });
-        worker = w as unknown as typeof worker;
-        if (workerErr) throw workerErr;
-        if (jobId !== jobIdRef.current) return '';
-
-        await w.setParameters({
-          user_defined_dpi: '300',
-          preserve_interword_spaces: '1',
-        });
-        const resAuto = await w.recognize(processed);
-        let bestText = resAuto.data.text ?? '';
-        const autoParsed = parseSamsungHealthOcr(bestText, fallbackYear);
-        const autoMissingSport =
-          autoParsed.length === 0 || autoParsed.some((x) => x.sportLabel !== '스쿼시');
-
-        // 아이콘 옆 '스쿼시'가 누락된 경우 SPARSE_TEXT 모드로 1회 보조 인식 (약 0.5초)
-        if (autoMissingSport && jobId === jobIdRef.current) {
-          await w.setParameters({
-            tessedit_pageseg_mode: '11' as never,
-            user_defined_dpi: '300',
-            preserve_interword_spaces: '1',
-          });
-          const resSparse = await w.recognize(processed);
-          const sparseText = resSparse.data.text ?? '';
-          const sparseParsed = parseSamsungHealthOcr(sparseText, fallbackYear);
-          const autoScore =
-            autoParsed.filter((x) => x.sportLabel === '스쿼시').length * 10 +
-            autoParsed.filter((x) => Boolean(x.startTime)).length * 2 +
-            autoParsed.length;
-          const sparseScore =
-            sparseParsed.filter((x) => x.sportLabel === '스쿼시').length * 10 +
-            sparseParsed.filter((x) => Boolean(x.startTime)).length * 2 +
-            sparseParsed.length;
-          if (sparseScore > autoScore) {
-            bestText = sparseText;
-          }
-        }
-        return bestText;
-      })();
+      const ocrPromise = recognizeSamsungHealthImage(
+        file,
+        fallbackYear,
+        (pct, stage) => {
+          if (jobId !== jobIdRef.current) return;
+          setOcrStage(stage);
+          setProgress((prev) => Math.max(prev, pct));
+        },
+        () => jobId !== jobIdRef.current,
+      );
 
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('OCR 시간 초과')), OCR_TIMEOUT_MS);
       });
 
-      const text = await Promise.race([ocrPromise, timeoutPromise]);
+      const res = await Promise.race([ocrPromise, timeoutPromise]);
       if (jobId !== jobIdRef.current) return;
       setProgress(100);
-      setOcrStage('인식 완료');
-      setRawText(text);
+      setOcrStage(res.usedLayoutEngine ? '삼성 헬스 카드 인식 완료' : '인식 완료');
+      setRawText(res.rawText);
       setRawOpen(true);
-      runParse(text, 'OCR 인식');
+      runParse(res.rawText, 'OCR 인식');
     } catch (err) {
       if (jobId !== jobIdRef.current) return;
       setProgress(0);
@@ -295,9 +162,6 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
       showToast(`${detail} 아래 원문란에 텍스트를 붙여넣어 파싱할 수 있습니다.`, true);
     } finally {
       if (timer) clearTimeout(timer);
-      if (worker) {
-        void (worker as { terminate: () => Promise<unknown> }).terminate().catch(() => {});
-      }
       if (jobId === jobIdRef.current) setRecognizing(false);
     }
   };
