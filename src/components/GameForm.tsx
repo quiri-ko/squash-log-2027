@@ -51,23 +51,37 @@ export function GameForm({
   const addOpp = async () => {
     const name = newName.trim();
     if (!name) return setError('상대 이름을 입력하세요.');
+    if (name.length > 100) return setError('상대 이름은 100자 이하로 입력하세요.');
     const dup = opponents.find((o) => o.name === name);
-    if (dup) {
-      setOpponentId(dup.id);
-    } else {
-      const created = await onAddOpponent(name);
-      setOpponentId(created.id);
+    try {
+      if (dup) {
+        setOpponentId(dup.id);
+      } else {
+        const created = await onAddOpponent(name);
+        setOpponentId(created.id);
+      }
+      setNewName('');
+      setAdding(false);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '상대 등록에 실패했습니다.');
     }
-    setNewName('');
-    setAdding(false);
-    setError('');
   };
 
   const submit = async () => {
     const m = Number(my);
     const o = Number(opp);
-    if (my === '' || opp === '' || !Number.isInteger(m) || !Number.isInteger(o) || m < 0 || o < 0) {
-      setError('내 점수와 상대 점수를 0 이상의 정수로 입력하세요.');
+    if (
+      my === '' ||
+      opp === '' ||
+      !Number.isInteger(m) ||
+      !Number.isInteger(o) ||
+      m < 0 ||
+      o < 0 ||
+      m > 99 ||
+      o > 99
+    ) {
+      setError('내 점수와 상대 점수를 0~99 사이의 정수로 입력하세요.');
       return;
     }
     await onSubmit({

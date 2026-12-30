@@ -74,29 +74,41 @@ export function VenueOpponentPicker({
     const name = vName.trim();
     const url = vUrl.trim();
     if (!name) return setVError('구장 이름을 입력하세요.');
-    if (url && !isHttpUrl(url)) return setVError('URL은 http(s):// 로 시작해야 합니다.');
+    if (name.length > 100) return setVError('구장 이름은 100자 이하로 입력하세요.');
+    if (url && (!isHttpUrl(url) || url.length > 2048)) {
+      return setVError('URL은 http(s):// 로 시작하는 2048자 이하 주소여야 합니다.');
+    }
     if (venues.some((v) => v.name === name)) return setVError('이미 등록된 구장입니다.');
-    const created = await onAddVenue({
-      name,
-      defaultPoints: vPoints,
-      naverMapUrl: url || undefined,
-    });
-    onVenueChange(created.id);
-    setVName('');
-    setVUrl('');
-    setVError('');
-    setVenueForm(false);
+    try {
+      const created = await onAddVenue({
+        name,
+        defaultPoints: vPoints,
+        naverMapUrl: url || undefined,
+      });
+      onVenueChange(created.id);
+      setVName('');
+      setVUrl('');
+      setVError('');
+      setVenueForm(false);
+    } catch (err) {
+      setVError(err instanceof Error ? err.message : '구장 저장에 실패했습니다.');
+    }
   };
 
   const submitOpponent = async () => {
     const name = oName.trim();
     if (!name) return setOError('상대 이름을 입력하세요.');
+    if (name.length > 100) return setOError('상대 이름은 100자 이하로 입력하세요.');
     if (opponents.some((o) => o.name === name)) return setOError('이미 등록된 상대입니다.');
-    const created = await onAddOpponent(name);
-    onOpponentChange(created.id);
-    setOName('');
-    setOError('');
-    setOppForm(false);
+    try {
+      const created = await onAddOpponent(name);
+      onOpponentChange(created.id);
+      setOName('');
+      setOError('');
+      setOppForm(false);
+    } catch (err) {
+      setOError(err instanceof Error ? err.message : '상대 저장에 실패했습니다.');
+    }
   };
 
   return (

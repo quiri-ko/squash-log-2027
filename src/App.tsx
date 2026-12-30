@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import {
   BarChart3,
   CalendarDays,
+  CloudCheck,
   DatabaseBackup,
+  ExternalLink,
   Hash,
+  LogIn,
   ScanLine,
   TriangleAlert,
 } from 'lucide-react';
@@ -12,14 +17,32 @@ import { BackupView } from './components/BackupView';
 import { CalendarView, DEFAULT_MONTH } from './components/CalendarView';
 import { FlipScoreboard } from './components/FlipScoreboard';
 import type { NewGameInput } from './components/FlipScoreboard';
+import { resultOf } from './components/GameForm';
+import type { GameDraft } from './components/GameForm';
 import { OcrView } from './components/OcrView';
 import type { BatchWorkoutInput } from './components/OcrView';
 import { StatsView } from './components/StatsView';
-import { resultOf } from './components/GameForm';
-import type { GameDraft } from './components/GameForm';
 import type { NewVenueInput } from './components/VenueOpponentPicker';
+import {
+  deleteCloudRecord,
+  ensureSignedInUid,
+  pushExportDataToCloud,
+  subscribeUserCollections,
+  uploadUnsyncedLocalToCloud,
+  upsertCloudRecord,
+} from './db/cloudSync';
+import { saveDeviceSnapshot } from './db/deviceBackup';
 import { makeEntity, storage } from './db/storage';
+import {
+  auth,
+  getStandaloneSignInUrl,
+  isEmbeddedFrame,
+  isPopupFallbackError,
+  signInWithGooglePopup,
+  signOutGoogle,
+} from './firebase';
 import type {
+  ExportData,
   GameRecord,
   Opponent,
   SelectionContext,
@@ -47,6 +70,33 @@ export default function App() {
   const [games, setGames] = useState<GameRecord[]>([]);
   const [persistent, setPersistent] = useState(true);
 
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [authAlert, setAuthAlert] = useState<string>('');
+  const [showBrowserSignInLink, setShowBrowserSignInLink] = useState<boolean>(() =>
+    isEmbeddedFrame(),
+  );
+  const snapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 127.0.0.1 접속 시 Firebase Auth 허용 도메인인 localhost 로 정규화
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.hostname === '127.0.0.1') {
+      const next = new URL(window.location.href);
+      next.hostname = 'localhost';
+      window.location.replace(next.toString());
+    }
+  }, []);
+
+  const scheduleAutoDeviceBackup = useCallback(() => {
+    if (snapshotTimerRef.current) clearTimeout(snapshotTimerRef.current);
+    snapshotTimerRef.current = setTimeout(() => {
+      void storage.exportData().then((data) => {
+        void saveDeviceSnapshot(data, { kind: 'auto' });
+      });
+    }, 600);
+  }, []);
+
   const refresh = useCallback(async () => {
     const [v, o, w, g] = await Promise.all([
       storage.getAll('venues'),
@@ -66,6 +116,9 @@ export default function App() {
       if (t) {
         game.workoutId = t.id;
         await storage.put('games', game);
+        if (auth.currentUser) {
+          await upsertCloudRecord('games', game, auth.currentUser.uid);
+        }
       }
     }
     setWorkouts(w);
@@ -73,22 +126,121 @@ export default function App() {
     setPersistent(storage.persistent);
   }, []);
 
-  // UI 는 즉시 렌더되고, 데이터는 로드되는 대로 채워진다 (init 은 절대 reject 하지 않음)
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  // 인증 상태 감시 및 실시간 클라우드 구독 (인증된 사용자일 때만 Firestore 리스너 연결)
+  useEffect(() => {
+    let unsubCloud: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
+      unsubCloud?.();
+      unsubCloud = null;
+      setUser(nextUser);
+      setAuthReady(true);
+
+      if (!nextUser) {
+        void refresh();
+        return;
+      }
+
+      setAuthAlert('');
+      // 로그인 직후 기기에 남아 있던 미업로드 로컬 기록을 클라우드로 보존 업로드 후 실시간 구독 연결
+      void (async () => {
+        try {
+          const before = await storage.exportData();
+          await saveDeviceSnapshot(before, { kind: 'auto', label: '로그인 직전 로컬 백업' });
+          await uploadUnsyncedLocalToCloud(nextUser.uid);
+        } catch (err) {
+          setAuthAlert(
+            `초기 동기화 중 오류가 발생했습니다: ${err instanceof Error ? err.message : '알 수 없는 오류'}`,
+          );
+        }
+
+        if (auth.currentUser?.uid !== nextUser.uid) return;
+        unsubCloud = subscribeUserCollections(
+          nextUser.uid,
+          () => {
+            setLastSyncedAt(new Date().toISOString());
+            void refresh().then(() => {
+              scheduleAutoDeviceBackup();
+            });
+          },
+          (err) => {
+            setAuthAlert(
+              `동기화 오류: ${err instanceof Error ? err.message : '권한 또는 네트워크를 확인해 주세요.'}`,
+            );
+          },
+        );
+      })();
+    });
+
+    return () => {
+      unsubCloud?.();
+      unsubAuth();
+      if (snapshotTimerRef.current) clearTimeout(snapshotTimerRef.current);
+    };
+  }, [refresh, scheduleAutoDeviceBackup]);
+
+  const handleAuthFailure = (err: unknown): void => {
+    if (isPopupFallbackError(err) || isEmbeddedFrame()) {
+      setShowBrowserSignInLink(true);
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthAlert('Google 로그인이 취소되었습니다. 기록을 저장하려면 로그인해 주세요.');
+        return;
+      }
+      setAuthAlert('브라우저 팝업 제한으로 로그인이 차단되었습니다. 새 탭에서 열어 로그인해 주세요.');
+      return;
+    }
+    setAuthAlert(err instanceof Error ? err.message : 'Google 로그인에 실패했습니다.');
+  };
+
+  const requireSignedInUid = async (): Promise<string> => {
+    try {
+      const uid = await ensureSignedInUid();
+      if (!uid) throw new Error('Google 로그인이 필요합니다.');
+      setAuthAlert('');
+      return uid;
+    } catch (err) {
+      handleAuthFailure(err);
+      throw err instanceof Error ? err : new Error('Google 로그인이 필요합니다.');
+    }
+  };
+
+  const handleSignInClick = async () => {
+    try {
+      await signInWithGooglePopup();
+      setAuthAlert('');
+    } catch (err) {
+      handleAuthFailure(err);
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    // 로그아웃 직전에도 현재 데이터를 기기 스냅샷으로 안전 보관
+    const current = await storage.exportData();
+    await saveDeviceSnapshot(current, { kind: 'auto', label: '로그아웃 직전 자동 백업' });
+    await signOutGoogle();
+  };
+
   const patchCtx = (patch: Partial<SelectionContext>) => setCtx((c) => ({ ...c, ...patch }));
 
   const addVenue = async (input: NewVenueInput): Promise<Venue> => {
-    const saved = await storage.put('venues', makeEntity<Venue>(input));
+    const uid = await requireSignedInUid();
+    const entity = makeEntity<Venue>(input);
+    const saved = await upsertCloudRecord('venues', entity, uid);
     await refresh();
+    scheduleAutoDeviceBackup();
     return saved;
   };
 
   const addOpponent = async (name: string): Promise<Opponent> => {
-    const saved = await storage.put('opponents', makeEntity<Opponent>({ name }));
+    const uid = await requireSignedInUid();
+    const entity = makeEntity<Opponent>({ name });
+    const saved = await upsertCloudRecord('opponents', entity, uid);
     await refresh();
+    scheduleAutoDeviceBackup();
     return saved;
   };
 
@@ -111,94 +263,177 @@ export default function App() {
     durationMinutes: number;
     startTime?: string;
   }) => {
-    await storage.put('workouts', makeEntity<WorkoutSession>(input));
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
+    await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(input), uid);
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const updateWorkout = async (
     id: string,
     patch: { venueId: string; durationMinutes: number; startTime?: string },
   ) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
     const cur = (await storage.getAll('workouts')).find((w) => w.id === id);
     if (!cur) return;
-    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
-    await storage.put('workouts', next);
-    // 소속 게임의 구장도 함께 맞춘다
+    const next: WorkoutSession = {
+      ...cur,
+      venueId: patch.venueId,
+      durationMinutes: patch.durationMinutes,
+      startTime: patch.startTime,
+      updatedAt: new Date().toISOString(),
+    };
+    await upsertCloudRecord('workouts', next, uid);
     for (const g of (await storage.getAll('games')).filter((x) => x.workoutId === id)) {
       if (g.venueId !== patch.venueId) {
-        await storage.put('games', { ...g, venueId: patch.venueId, updatedAt: next.updatedAt });
+        await upsertCloudRecord(
+          'games',
+          { ...g, venueId: patch.venueId, updatedAt: next.updatedAt },
+          uid,
+        );
       }
     }
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const deleteWorkout = async (id: string) => {
-    for (const g of (await storage.getAll('games')).filter((x) => x.workoutId === id)) {
-      await storage.remove('games', g.id);
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
     }
-    await storage.remove('workouts', id);
+    // 삭제 직전 현재 상태를 기기 복구 금고에 먼저 백업
+    await saveDeviceSnapshot(await storage.exportData(), {
+      kind: 'auto',
+      label: '운동 삭제 직전 백업',
+    });
+    for (const g of (await storage.getAll('games')).filter((x) => x.workoutId === id)) {
+      await deleteCloudRecord('games', g.id, uid);
+    }
+    await deleteCloudRecord('workouts', id, uid);
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const addGameToWorkout = async (workoutId: string, draft: GameDraft) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
     const w = (await storage.getAll('workouts')).find((x) => x.id === workoutId);
     if (!w) return;
-    await storage.put('games', gameFromDraft(w, draft));
+    await upsertCloudRecord('games', gameFromDraft(w, draft), uid);
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const updateGame = async (id: string, draft: GameDraft) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
     const g = (await storage.getAll('games')).find((x) => x.id === id);
     if (!g) return;
-    await storage.put('games', {
-      ...g,
-      ...draft,
-      result: resultOf(draft.myScore, draft.oppScore),
-      updatedAt: new Date().toISOString(),
-    });
+    await upsertCloudRecord(
+      'games',
+      {
+        ...g,
+        ...draft,
+        result: resultOf(draft.myScore, draft.oppScore),
+        updatedAt: new Date().toISOString(),
+      },
+      uid,
+    );
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const deleteGame = async (id: string) => {
-    await storage.remove('games', id);
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
+    await saveDeviceSnapshot(await storage.exportData(), {
+      kind: 'auto',
+      label: '게임 삭제 직전 백업',
+    });
+    await deleteCloudRecord('games', id, uid);
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const linkGame = async (gameId: string, workoutId: string) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
     const [g, w] = await Promise.all([
       storage.getAll('games').then((a) => a.find((x) => x.id === gameId)),
       storage.getAll('workouts').then((a) => a.find((x) => x.id === workoutId)),
     ]);
     if (!g || !w) return;
-    await storage.put('games', {
-      ...g,
-      workoutId,
-      date: w.date,
-      venueId: w.venueId ?? g.venueId,
-      updatedAt: new Date().toISOString(),
-    });
+    await upsertCloudRecord(
+      'games',
+      {
+        ...g,
+        workoutId,
+        date: w.date,
+        venueId: w.venueId ?? g.venueId,
+        updatedAt: new Date().toISOString(),
+      },
+      uid,
+    );
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
-  // 스코어보드에서 기록한 게임은 같은 날짜(+같은 구장)의 운동에 자동 연결
   const addGame = async (input: NewGameInput) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
     const same = (await storage.getAll('workouts'))
       .filter((w) => w.date === input.date)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const target =
       same.find((w) => w.venueId && w.venueId === input.venueId) ??
       (same.length === 1 ? same[0] : undefined);
-    await storage.put(
+    await upsertCloudRecord(
       'games',
       makeEntity<GameRecord>({ ...input, workoutId: input.workoutId ?? target?.id }),
+      uid,
     );
     await refresh();
+    scheduleAutoDeviceBackup();
   };
 
   const batchSaveWorkouts = async (
     items: BatchWorkoutInput[],
     options?: { skipDuplicates?: boolean },
   ): Promise<{ savedCount: number; skippedCount: number }> => {
+    const uid = await requireSignedInUid();
     const skipDuplicates = options?.skipDuplicates ?? true;
     const seen = [...(await storage.getAll('workouts'))];
     let savedCount = 0;
@@ -217,9 +452,9 @@ export default function App() {
         continue;
       }
       const { games: drafts, ...workoutInput } = item;
-      const saved = await storage.put('workouts', makeEntity<WorkoutSession>(workoutInput));
+      const saved = await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(workoutInput), uid);
       for (const d of drafts ?? []) {
-        await storage.put('games', gameFromDraft(saved, d));
+        await upsertCloudRecord('games', gameFromDraft(saved, d), uid);
       }
       seen.push(saved);
       if (!firstSavedDate) firstSavedDate = saved.date;
@@ -229,8 +464,31 @@ export default function App() {
       setCtx((c) => ({ ...c, date: firstSavedDate }));
     }
     await refresh();
+    scheduleAutoDeviceBackup();
     return { savedCount, skippedCount };
   };
+
+  const applyBackupData = async (
+    data: ExportData,
+    mode: 'merge' | 'replace',
+  ): Promise<number> => {
+    const uid = await requireSignedInUid();
+    const count = await pushExportDataToCloud(data, uid, mode);
+    await refresh();
+    scheduleAutoDeviceBackup();
+    return count;
+  };
+
+  const syncLocalPending = async (): Promise<number> => {
+    const uid = await requireSignedInUid();
+    const count = await uploadUnsyncedLocalToCloud(uid);
+    setLastSyncedAt(new Date().toISOString());
+    await refresh();
+    scheduleAutoDeviceBackup();
+    return count;
+  };
+
+  const standaloneSignInUrl = getStandaloneSignInUrl();
 
   return (
     <div className="app">
@@ -238,13 +496,57 @@ export default function App() {
         <h1>
           스쿼시 로그 <span className="year">2027</span>
         </h1>
-        <span className="edition">3S Edition</span>
+        <div className="app-bar-right">
+          {user ? (
+            <button
+              type="button"
+              className="auth-chip synced"
+              onClick={() => setTab('backup')}
+              aria-label="클라우드 동기화 및 백업 설정 열기"
+            >
+              <CloudCheck size={15} aria-hidden="true" />
+              <span>{user.displayName || user.email?.split('@')[0] || '동기화됨'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="auth-chip"
+              onClick={() => void handleSignInClick()}
+              aria-label="Google 계정으로 로그인"
+            >
+              <LogIn size={14} aria-hidden="true" />
+              <span>로그인</span>
+            </button>
+          )}
+        </div>
       </header>
 
       {!persistent && (
         <div className="banner" role="alert">
           <TriangleAlert size={16} aria-hidden="true" />
-          <span>브라우저 저장소를 사용할 수 없어 임시 메모리 모드로 동작 중입니다. 백업 탭에서 내보내기를 이용하세요.</span>
+          <span>
+            브라우저 저장소를 사용할 수 없어 임시 메모리 모드로 동작 중입니다. 백업 탭에서 내보내기를 이용하세요.
+          </span>
+        </div>
+      )}
+
+      {authAlert && (
+        <div className="banner" role="alert">
+          <TriangleAlert size={16} aria-hidden="true" />
+          <span>
+            {authAlert}{' '}
+            {showBrowserSignInLink && standaloneSignInUrl && (
+              <a
+                className="link-btn inline"
+                href={standaloneSignInUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open in Browser to Sign In (새 탭에서 로그인)
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            )}
+          </span>
         </div>
       )}
 
@@ -297,7 +599,18 @@ export default function App() {
             onBatchSaveWorkouts={batchSaveWorkouts}
           />
         )}
-        {tab === 'backup' && <BackupView onImported={refresh} />}
+        {tab === 'backup' && (
+          <BackupView
+            user={user}
+            authReady={authReady}
+            lastSyncedAt={lastSyncedAt}
+            showBrowserSignInLink={showBrowserSignInLink}
+            onSignIn={handleSignInClick}
+            onSignOut={handleSignOutClick}
+            onSyncLocalPending={syncLocalPending}
+            onApplyBackupData={applyBackupData}
+          />
+        )}
       </main>
 
       <nav className="tabbar" aria-label="하단 탭">

@@ -225,6 +225,37 @@ class SquashStorage {
     return next;
   }
 
+  /** 클라우드에서 이미 타임스탬프가 확정된 레코드를 updatedAt 변경 없이 로컬 IDB 에 미러링 */
+  async putSynced<K extends StoreName>(name: K, item: StoreTypeMap[K]): Promise<StoreTypeMap[K]> {
+    await this.init();
+    this.cache[name].set(item.id, item);
+    this.persist(async (db) => {
+      const tx = db.transaction(name, 'readwrite');
+      tx.objectStore(name).put(item);
+      await txDone(tx);
+    });
+    return item;
+  }
+
+  /** 특정 스토어 전체를 클라우드 스냅샷으로 미러링 */
+  async replaceStoreFromCloud<K extends StoreName>(
+    name: K,
+    items: StoreTypeMap[K][],
+  ): Promise<void> {
+    await this.init();
+    const nextMap = new Map<string, AnyRecord>();
+    for (const item of items) nextMap.set(item.id, item);
+    this.cache[name] = nextMap;
+    const snapshot = [...nextMap.values()];
+    this.persist(async (db) => {
+      const tx = db.transaction(name, 'readwrite');
+      const os = tx.objectStore(name);
+      os.clear();
+      for (const item of snapshot) os.put(item);
+      await txDone(tx);
+    });
+  }
+
   async remove(name: StoreName, id: string): Promise<void> {
     await this.init();
     this.cache[name].delete(id);
@@ -255,6 +286,22 @@ class SquashStorage {
     return JSON.stringify(await this.exportData(), null, 2);
   }
 
+  parseExportJson(json: string): ExportData {
+    const parsed: unknown = JSON.parse(json);
+    if (!isRecord(parsed) || parsed.app !== 'squash-log-2027') {
+      throw new Error('squash-log-2027 백업 파일이 아닙니다.');
+    }
+    return {
+      app: 'squash-log-2027',
+      version: 1,
+      exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : nowIso(),
+      venues: pickValid(parsed.venues, isVenue),
+      opponents: pickValid(parsed.opponents, isOpponent),
+      workouts: pickValid(parsed.workouts, isWorkout),
+      games: pickValid(parsed.games, isGame),
+    };
+  }
+
   /**
    * JSON 문자열에서 가져오기.
    * @param mode 'replace' = 기존 데이터 전부 교체, 'merge' = id 기준 병합(더 최신 updatedAt 우선)
@@ -262,15 +309,12 @@ class SquashStorage {
    */
   async importJson(json: string, mode: 'replace' | 'merge' = 'merge'): Promise<number> {
     await this.init();
-    const parsed: unknown = JSON.parse(json);
-    if (!isRecord(parsed) || parsed.app !== 'squash-log-2027') {
-      throw new Error('squash-log-2027 백업 파일이 아닙니다.');
-    }
+    const validated = this.parseExportJson(json);
     const incoming: Record<StoreName, AnyRecord[]> = {
-      venues: pickValid(parsed.venues, isVenue),
-      opponents: pickValid(parsed.opponents, isOpponent),
-      workouts: pickValid(parsed.workouts, isWorkout),
-      games: pickValid(parsed.games, isGame),
+      venues: validated.venues,
+      opponents: validated.opponents,
+      workouts: validated.workouts,
+      games: validated.games,
     };
 
     let count = 0;

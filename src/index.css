@@ -1565,3 +1565,59 @@ button svg {
 .ocr-games { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .filter-grid.invalid select { border-color: #e5484d; }
 .game-row select.input.small { max-width: 140px; }
+
+/* 클라우드 동기화 계정 칩 + 온디바이스 백업 금고 */
+.app-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #e3e8ef);
+  background: #f5f8fc;
+  color: var(--navy, #082545);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 145px;
+}
+.auth-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auth-chip.synced {
+  background: #eaf3ff;
+  border-color: #b9d6ff;
+  color: var(--royal, #0066ff);
+}
+.snapshot-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.snapshot-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #e3e8ef);
+  background: #f9fbfd;
+}
+.snapshot-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}

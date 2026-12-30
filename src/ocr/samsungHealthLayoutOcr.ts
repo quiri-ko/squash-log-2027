@@ -600,7 +600,9 @@ export async function recognizeSamsungHealthImage(
     throw new Error('OCR 엔진을 불러오지 못했습니다.');
   }
 
-  const base = `${window.location.origin}${import.meta.env.BASE_URL}tesseract`;
+  const base = new URL(`${import.meta.env.BASE_URL}tesseract`, window.location.origin)
+    .toString()
+    .replace(/\/$/, '');
   const w = srcCanvas.width;
   const h = srcCanvas.height;
 

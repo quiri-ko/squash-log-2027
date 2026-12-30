@@ -1,0 +1,240 @@
+{
+  "entities": {
+    "Venue": {
+      "title": "Squash Venue",
+      "description": "Squash court venue saved by the user with default point system and optional map URL.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique venue identifier matching document ID",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Venue display name",
+          "maxLength": 100
+        },
+        "defaultPoints": {
+          "type": "number",
+          "description": "Default squash point system (11, 15, or 21)"
+        },
+        "naverMapUrl": {
+          "type": "string",
+          "description": "Optional HTTP/HTTPS map link",
+          "maxLength": 2048
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["id", "ownerId", "name", "defaultPoints", "createdAt", "updatedAt"]
+    },
+    "Opponent": {
+      "title": "Squash Opponent",
+      "description": "Opponent player profile owned by the signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique opponent identifier matching document ID",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Opponent display name",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["id", "ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "WorkoutSession": {
+      "title": "Workout Session",
+      "description": "A squash workout session on a specific date and venue.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique workout identifier matching document ID",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner",
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "description": "Workout date in YYYY-MM-DD format",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Workout duration in minutes (1 to 1440)"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "Optional start time string such as HH:MM",
+          "maxLength": 10
+        },
+        "calories": {
+          "type": "number",
+          "description": "Optional burned calories (0 to 20000)"
+        },
+        "matchType": {
+          "type": "string",
+          "description": "Optional match type (PRACTICE or TOURNAMENT)",
+          "maxLength": 20
+        },
+        "venueId": {
+          "type": "string",
+          "description": "Optional venue ID reference",
+          "maxLength": 128
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note text",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["id", "ownerId", "date", "durationMinutes", "createdAt", "updatedAt"]
+    },
+    "GameRecord": {
+      "title": "Squash Game Record",
+      "description": "Single squash game score and outcome belonging to a workout session.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique game identifier matching document ID",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner",
+          "maxLength": 128
+        },
+        "workoutId": {
+          "type": "string",
+          "description": "Optional parent workout session ID",
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "description": "Game date in YYYY-MM-DD format",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "venueId": {
+          "type": "string",
+          "description": "Optional venue ID reference",
+          "maxLength": 128
+        },
+        "opponentId": {
+          "type": "string",
+          "description": "Optional opponent ID reference",
+          "maxLength": 128
+        },
+        "pointSystem": {
+          "type": "number",
+          "description": "Point system (11, 15, or 21)"
+        },
+        "matchType": {
+          "type": "string",
+          "description": "Optional match type (PRACTICE or TOURNAMENT)",
+          "maxLength": 20
+        },
+        "myScore": {
+          "type": "number",
+          "description": "Owner score (0 to 99)"
+        },
+        "oppScore": {
+          "type": "number",
+          "description": "Opponent score (0 to 99)"
+        },
+        "result": {
+          "type": "string",
+          "description": "Game result (WIN, LOSS, or DRAW)",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "date",
+        "pointSystem",
+        "myScore",
+        "oppScore",
+        "result",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/venues/{venueId}": {
+      "schema": "Venue",
+      "description": "Per-user squash court venues isolated by ownerId"
+    },
+    "/opponents/{opponentId}": {
+      "schema": "Opponent",
+      "description": "Per-user opponent profiles isolated by ownerId"
+    },
+    "/workouts/{workoutId}": {
+      "schema": "WorkoutSession",
+      "description": "Per-user workout sessions isolated by ownerId"
+    },
+    "/games/{gameId}": {
+      "schema": "GameRecord",
+      "description": "Per-user game records linked to workouts and isolated by ownerId"
+    }
+  }
+}

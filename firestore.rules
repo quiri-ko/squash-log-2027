@@ -1,0 +1,222 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection venues (ID: {venueId}, 1..128 chars):
+//   - id: string (required, immutable, == venueId, 1..128)
+//   - ownerId: string (required, immutable, == request.auth.uid on create, 1..128)
+//   - name: string (required, 1..100)
+//   - defaultPoints: number (required, 11 | 15 | 21)
+//   - naverMapUrl: string (optional, http:// or https://, 8..2048)
+//   - createdAt: string (required, immutable, ISO 8601, 10..40)
+//   - updatedAt: string (required, ISO 8601, 10..40)
+// - Collection opponents (ID: {opponentId}, 1..128 chars):
+//   - id: string (required, immutable, == opponentId, 1..128)
+//   - ownerId: string (required, immutable, == request.auth.uid on create, 1..128)
+//   - name: string (required, 1..100)
+//   - createdAt: string (required, immutable, ISO 8601, 10..40)
+//   - updatedAt: string (required, ISO 8601, 10..40)
+// - Collection workouts (ID: {workoutId}, 1..128 chars):
+//   - id: string (required, immutable, == workoutId, 1..128)
+//   - ownerId: string (required, immutable, == request.auth.uid on create, 1..128)
+//   - date: string (required, YYYY-MM-DD, size == 10)
+//   - durationMinutes: number (required, 1..1440)
+//   - startTime: string (optional, 1..10)
+//   - calories: number (optional, 0..20000)
+//   - matchType: string (optional, 'PRACTICE' | 'TOURNAMENT')
+//   - venueId: string (optional soft reference so historical workouts survive venue deletion/import, 1..128)
+//   - note: string (optional, 0..1000)
+//   - createdAt: string (required, immutable, ISO 8601, 10..40)
+//   - updatedAt: string (required, ISO 8601, 10..40)
+// - Collection games (ID: {gameId}, 1..128 chars):
+//   - id: string (required, immutable, == gameId, 1..128)
+//   - ownerId: string (required, immutable, == request.auth.uid on create, 1..128)
+//   - workoutId: string (optional mutable soft reference for linking/migrating games & JSON backup restore, 1..128)
+//   - date: string (required, YYYY-MM-DD, size == 10)
+//   - venueId: string (optional mutable soft reference synced when workout venue changes, 1..128)
+//   - opponentId: string (optional mutable soft reference surviving opponent deletion/import, 1..128)
+//   - pointSystem: number (required, 11 | 15 | 21)
+//   - matchType: string (optional, 'PRACTICE' | 'TOURNAMENT')
+//   - myScore: number (required, 0..99)
+//   - oppScore: number (required, 0..99)
+//   - result: string (required, 'WIN' | 'LOSS' | 'DRAW', consistent with myScore vs oppScore)
+//   - createdAt: string (required, immutable, ISO 8601, 10..40)
+//   - updatedAt: string (required, ISO 8601, 10..40)
+//
+// Access Matrix:
+// - /venues/{venueId} -> get/list: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid);
+//   update: owner (immutable: id, ownerId, createdAt; mutable: name, defaultPoints, naverMapUrl, updatedAt);
+//   delete: owner.
+// - /opponents/{opponentId} -> get/list: owner; create: owner;
+//   update: owner (immutable: id, ownerId, createdAt; mutable: name, updatedAt); delete: owner.
+// - /workouts/{workoutId} -> get/list: owner; create: owner;
+//   update: owner (immutable: id, ownerId, createdAt; mutable: date, durationMinutes, startTime, calories, matchType, venueId, note, updatedAt);
+//   delete: owner.
+// - /games/{gameId} -> get/list: owner; create: owner;
+//   update: owner (immutable: id, ownerId, createdAt; mutable: workoutId, date, venueId, opponentId, pointSystem, matchType, myScore, oppScore, result, updatedAt);
+//   delete: owner.
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isResourceOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingAsOwner() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isDateString(val) {
+      return val is string && val.size() == 10 && val.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 2048
+        && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isPointSystem(val) {
+      return val is number && (val == 11 || val == 15 || val == 21);
+    }
+
+    function isMatchType(val) {
+      return val is string && (val == 'PRACTICE' || val == 'TOURNAMENT');
+    }
+
+    function isConsistentResult(myScore, oppScore, result) {
+      return result is string
+        && ((myScore > oppScore && result == 'WIN')
+          || (myScore < oppScore && result == 'LOSS')
+          || (myScore == oppScore && result == 'DRAW'));
+    }
+
+    function isValidVenue(data, venueId) {
+      return hasRequiredFields(data, ['id', 'ownerId', 'name', 'defaultPoints', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'name', 'defaultPoints', 'naverMapUrl', 'createdAt', 'updatedAt'])
+        && data.id == venueId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.name, 100)
+        && isPointSystem(data.defaultPoints)
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt)
+        && (!('naverMapUrl' in data) || isValidHttpUrl(data.naverMapUrl));
+    }
+
+    function isValidOpponent(data, opponentId) {
+      return hasRequiredFields(data, ['id', 'ownerId', 'name', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.id == opponentId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.name, 100)
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidWorkout(data, workoutId) {
+      return hasRequiredFields(data, ['id', 'ownerId', 'date', 'durationMinutes', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'date', 'durationMinutes', 'startTime', 'calories', 'matchType', 'venueId', 'note', 'createdAt', 'updatedAt'])
+        && data.id == workoutId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isDateString(data.date)
+        && data.durationMinutes is number
+        && data.durationMinutes >= 1
+        && data.durationMinutes <= 1440
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt)
+        && (!('startTime' in data) || isNonEmptyString(data.startTime, 10))
+        && (!('calories' in data) || (data.calories is number && data.calories >= 0 && data.calories <= 20000))
+        && (!('matchType' in data) || isMatchType(data.matchType))
+        && (!('venueId' in data) || isNonEmptyString(data.venueId, 128))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000));
+    }
+
+    function isValidGame(data, gameId) {
+      return hasRequiredFields(data, ['id', 'ownerId', 'date', 'pointSystem', 'myScore', 'oppScore', 'result', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'workoutId', 'date', 'venueId', 'opponentId', 'pointSystem', 'matchType', 'myScore', 'oppScore', 'result', 'createdAt', 'updatedAt'])
+        && data.id == gameId
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.ownerId, 128)
+        && isDateString(data.date)
+        && isPointSystem(data.pointSystem)
+        && data.myScore is number
+        && data.myScore >= 0
+        && data.myScore <= 99
+        && data.oppScore is number
+        && data.oppScore >= 0
+        && data.oppScore <= 99
+        && isConsistentResult(data.myScore, data.oppScore, data.result)
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt)
+        && (!('workoutId' in data) || isNonEmptyString(data.workoutId, 128))
+        && (!('venueId' in data) || isNonEmptyString(data.venueId, 128))
+        && (!('opponentId' in data) || isNonEmptyString(data.opponentId, 128))
+        && (!('matchType' in data) || isMatchType(data.matchType));
+    }
+
+    match /venues/{venueId} {
+      allow get, list: if isResourceOwner();
+      allow create: if isCreatingAsOwner() && isValidVenue(request.resource.data, venueId);
+      allow update: if isResourceOwner()
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt'])
+        && isValidVenue(request.resource.data, venueId);
+      allow delete: if isResourceOwner();
+    }
+
+    match /opponents/{opponentId} {
+      allow get, list: if isResourceOwner();
+      allow create: if isCreatingAsOwner() && isValidOpponent(request.resource.data, opponentId);
+      allow update: if isResourceOwner()
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt'])
+        && isValidOpponent(request.resource.data, opponentId);
+      allow delete: if isResourceOwner();
+    }
+
+    match /workouts/{workoutId} {
+      allow get, list: if isResourceOwner();
+      allow create: if isCreatingAsOwner() && isValidWorkout(request.resource.data, workoutId);
+      allow update: if isResourceOwner()
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt'])
+        && isValidWorkout(request.resource.data, workoutId);
+      allow delete: if isResourceOwner();
+    }
+
+    match /games/{gameId} {
+      allow get, list: if isResourceOwner();
+      allow create: if isCreatingAsOwner() && isValidGame(request.resource.data, gameId);
+      allow update: if isResourceOwner()
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt'])
+        && isValidGame(request.resource.data, gameId);
+      allow delete: if isResourceOwner();
+    }
+  }
+}
