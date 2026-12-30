@@ -1554,3 +1554,14 @@ button svg {
 }
 
 
+
+/* 운동 카드 + 중첩 게임 리스트 */
+.workout-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.workout-head { display: flex; align-items: center; gap: 4px; }
+.workout-info { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.game-list.nested { margin: 0; padding-left: 8px; border-left: 3px solid var(--line, #e3e8ef); }
+.game-edit { list-style: none; padding: 6px 0; }
+.workout-editor { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.ocr-games { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.filter-grid.invalid select { border-color: #e5484d; }
+.game-row select.input.small { max-width: 140px; }

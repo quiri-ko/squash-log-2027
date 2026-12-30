@@ -20,6 +20,9 @@ import {
 import type { OcrParsedItem } from '../ocr/samsungHealthParser';
 import { recognizeSamsungHealthImage } from '../ocr/samsungHealthLayoutOcr';
 import type { MatchType, Opponent, Venue, WorkoutSession } from '../types/squash';
+import { GameForm, RESULT_LABEL, resultOf } from './GameForm';
+import type { GameDraft } from './GameForm';
+import { Plus, X as XIcon } from 'lucide-react';
 
 export interface BatchWorkoutInput {
   date: string;
@@ -27,13 +30,15 @@ export interface BatchWorkoutInput {
   startTime?: string;
   calories?: number;
   matchType?: MatchType;
-  venueId?: string;
+  venueId: string;
   note?: string;
+  games?: GameDraft[];
 }
 
 interface Props {
   venues: Venue[];
   opponents: Opponent[];
+  onAddOpponent: (name: string) => Promise<Opponent>;
   workouts: WorkoutSession[];
   onBatchSaveWorkouts: (
     items: BatchWorkoutInput[],
@@ -48,7 +53,9 @@ function dupKey(date: string, startTime: string | undefined, durationMinutes: nu
   return `${date}|${startTime ?? ''}|${durationMinutes ?? ''}`;
 }
 
-export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Props) {
+export function OcrView({ venues, opponents, workouts, onAddOpponent, onBatchSaveWorkouts }: Props) {
+  const [gameDrafts, setGameDrafts] = useState<Record<string, GameDraft[]>>({});
+  const selectedNoVenue = (item: OcrParsedItem) => item.selected && !item.venueId;
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -291,13 +298,20 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
       return;
     }
 
+    const noVenue = selectedItems.filter((item) => !item.venueId).length;
+    if (noVenue > 0) {
+      showToast(`체크된 항목 중 구장이 선택되지 않은 ${noVenue}건이 있어요. 구장은 필수입니다.`, true);
+      return;
+    }
+
     const payload: BatchWorkoutInput[] = selectedItems.map((item) => ({
       date: item.date,
       durationMinutes: item.durationMinutes as number,
       startTime: item.startTime || undefined,
       calories: item.calories,
       matchType: item.matchType,
-      venueId: item.venueId,
+      venueId: item.venueId as string,
+      games: gameDrafts[item.id] ?? [],
       note: item.calories ? `OCR (${item.calories} kcal)` : 'OCR 등록',
     }));
 
@@ -651,38 +665,35 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
                           </div>
                         )}
 
-                        <div className="filter-grid">
+                        <div className={`filter-grid ${selectedNoVenue(item) ? 'invalid' : ''}`}>
+                          <label className="field-label" htmlFor={`venue-${item.id}`}>
+                            구장 (필수)
+                          </label>
                           <select
+                            id={`venue-${item.id}`}
                             className="input"
-                            aria-label="구장 선택"
+                            aria-label="구장 선택 (필수)"
                             value={item.venueId ?? ''}
                             onChange={(e) =>
                               updateItemField(item.id, { venueId: e.target.value || undefined })
                             }
                           >
-                            <option value="">구장 미지정</option>
+                            <option value="">구장을 선택하세요</option>
                             {venues.map((v) => (
                               <option key={v.id} value={v.id}>
                                 {v.name}
                               </option>
                             ))}
                           </select>
-                          <select
-                            className="input"
-                            aria-label="상대 선택"
-                            value={item.opponentId ?? ''}
-                            onChange={(e) =>
-                              updateItemField(item.id, { opponentId: e.target.value || undefined })
-                            }
-                          >
-                            <option value="">상대 미지정</option>
-                            {opponents.map((o) => (
-                              <option key={o.id} value={o.id}>
-                                {o.name}
-                              </option>
-                            ))}
-                          </select>
                         </div>
+
+                        <OcrGameList
+                          games={gameDrafts[item.id] ?? []}
+                          opponents={opponents}
+                          onAddOpponent={onAddOpponent}
+                          defaultPoints={venues.find((v) => v.id === item.venueId)?.defaultPoints ?? 11}
+                          onChange={(next) => setGameDrafts((prev) => ({ ...prev, [item.id]: next }))}
+                        />
 
                         {item.rawLine && <p className="hint ocr-raw-line">원문: {item.rawLine}</p>}
                       </li>
@@ -722,5 +733,67 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
         </button>
       </div>
     </section>
+  );
+}
+
+interface OcrGameListProps {
+  games: GameDraft[];
+  opponents: Opponent[];
+  onAddOpponent: (name: string) => Promise<Opponent>;
+  defaultPoints: 11 | 15 | 21;
+  onChange: (next: GameDraft[]) => void;
+}
+
+/** OCR 검수 카드 안에서 이 운동에 속한 게임을 추가/삭제 (등록 시 함께 저장) */
+function OcrGameList({ games, opponents, onAddOpponent, defaultPoints, onChange }: OcrGameListProps) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <div className="ocr-games">
+      <span className="field-label">게임 ({games.length})</span>
+      {games.length > 0 && (
+        <ul className="game-list nested">
+          {games.map((g, i) => (
+            <li key={i} className="game-row">
+              <span className={`badge ${resultOf(g.myScore, g.oppScore).toLowerCase()}`}>
+                {RESULT_LABEL[resultOf(g.myScore, g.oppScore)]}
+              </span>
+              <span className="game-score">
+                {g.myScore} : {g.oppScore}
+              </span>
+              <span className="game-meta">
+                {g.matchType === 'TOURNAMENT' ? '대회 · ' : ''}
+                {g.pointSystem}점제 · {opponents.find((o) => o.id === g.opponentId)?.name ?? '상대 미지정'}
+              </span>
+              <button
+                type="button"
+                className="icon-btn small"
+                aria-label="게임 삭제"
+                onClick={() => onChange(games.filter((_, j) => j !== i))}
+              >
+                <XIcon size={16} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adding ? (
+        <GameForm
+          opponents={opponents}
+          onAddOpponent={onAddOpponent}
+          defaultPoints={defaultPoints}
+          submitLabel="게임 추가"
+          onSubmit={(d) => {
+            onChange([...games, d]);
+            setAdding(false);
+          }}
+          onCancel={() => setAdding(false)}
+        />
+      ) : (
+        <button type="button" className="btn btn-ghost small" onClick={() => setAdding(true)}>
+          <Plus size={15} aria-hidden="true" />
+          게임 추가
+        </button>
+      )}
+    </div>
   );
 }

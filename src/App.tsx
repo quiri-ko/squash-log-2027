@@ -15,6 +15,8 @@ import type { NewGameInput } from './components/FlipScoreboard';
 import { OcrView } from './components/OcrView';
 import type { BatchWorkoutInput } from './components/OcrView';
 import { StatsView } from './components/StatsView';
+import { resultOf } from './components/GameForm';
+import type { GameDraft } from './components/GameForm';
 import type { NewVenueInput } from './components/VenueOpponentPicker';
 import { makeEntity, storage } from './db/storage';
 import type {
@@ -54,6 +56,18 @@ export default function App() {
     ]);
     setVenues(v.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
     setOpponents(o.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
+    // 구버전 게임(workoutId 없음)을 같은 날짜의 운동에 1회 자동 연결
+    for (const game of g) {
+      if (game.workoutId) continue;
+      const same = w.filter((x) => x.date === game.date);
+      const t =
+        same.find((x) => x.venueId && x.venueId === game.venueId) ??
+        (same.length === 1 ? same[0] : undefined);
+      if (t) {
+        game.workoutId = t.id;
+        await storage.put('games', game);
+      }
+    }
     setWorkouts(w);
     setGames(g.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
     setPersistent(storage.persistent);
@@ -78,12 +92,106 @@ export default function App() {
     return saved;
   };
 
-  const saveWorkout = async (date: string, minutes: number, venueId?: string) => {
-    const existing = (await storage.getAll('workouts')).find((w) => w.date === date);
-    const next: WorkoutSession = existing
-      ? { ...existing, durationMinutes: minutes, venueId }
-      : makeEntity<WorkoutSession>({ date, durationMinutes: minutes, venueId });
+  const gameFromDraft = (w: WorkoutSession, d: GameDraft) =>
+    makeEntity<GameRecord>({
+      workoutId: w.id,
+      date: w.date,
+      venueId: w.venueId,
+      opponentId: d.opponentId,
+      pointSystem: d.pointSystem,
+      matchType: d.matchType,
+      myScore: d.myScore,
+      oppScore: d.oppScore,
+      result: resultOf(d.myScore, d.oppScore),
+    });
+
+  const addWorkout = async (input: {
+    date: string;
+    venueId: string;
+    durationMinutes: number;
+    startTime?: string;
+  }) => {
+    await storage.put('workouts', makeEntity<WorkoutSession>(input));
+    await refresh();
+  };
+
+  const updateWorkout = async (
+    id: string,
+    patch: { venueId: string; durationMinutes: number; startTime?: string },
+  ) => {
+    const cur = (await storage.getAll('workouts')).find((w) => w.id === id);
+    if (!cur) return;
+    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
     await storage.put('workouts', next);
+    // 소속 게임의 구장도 함께 맞춘다
+    for (const g of (await storage.getAll('games')).filter((x) => x.workoutId === id)) {
+      if (g.venueId !== patch.venueId) {
+        await storage.put('games', { ...g, venueId: patch.venueId, updatedAt: next.updatedAt });
+      }
+    }
+    await refresh();
+  };
+
+  const deleteWorkout = async (id: string) => {
+    for (const g of (await storage.getAll('games')).filter((x) => x.workoutId === id)) {
+      await storage.remove('games', g.id);
+    }
+    await storage.remove('workouts', id);
+    await refresh();
+  };
+
+  const addGameToWorkout = async (workoutId: string, draft: GameDraft) => {
+    const w = (await storage.getAll('workouts')).find((x) => x.id === workoutId);
+    if (!w) return;
+    await storage.put('games', gameFromDraft(w, draft));
+    await refresh();
+  };
+
+  const updateGame = async (id: string, draft: GameDraft) => {
+    const g = (await storage.getAll('games')).find((x) => x.id === id);
+    if (!g) return;
+    await storage.put('games', {
+      ...g,
+      ...draft,
+      result: resultOf(draft.myScore, draft.oppScore),
+      updatedAt: new Date().toISOString(),
+    });
+    await refresh();
+  };
+
+  const deleteGame = async (id: string) => {
+    await storage.remove('games', id);
+    await refresh();
+  };
+
+  const linkGame = async (gameId: string, workoutId: string) => {
+    const [g, w] = await Promise.all([
+      storage.getAll('games').then((a) => a.find((x) => x.id === gameId)),
+      storage.getAll('workouts').then((a) => a.find((x) => x.id === workoutId)),
+    ]);
+    if (!g || !w) return;
+    await storage.put('games', {
+      ...g,
+      workoutId,
+      date: w.date,
+      venueId: w.venueId ?? g.venueId,
+      updatedAt: new Date().toISOString(),
+    });
+    await refresh();
+  };
+
+  // 스코어보드에서 기록한 게임은 같은 날짜(+같은 구장)의 운동에 자동 연결
+  const addGame = async (input: NewGameInput) => {
+    const same = (await storage.getAll('workouts'))
+      .filter((w) => w.date === input.date)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const target =
+      same.find((w) => w.venueId && w.venueId === input.venueId) ??
+      (same.length === 1 ? same[0] : undefined);
+    await storage.put(
+      'games',
+      makeEntity<GameRecord>({ ...input, workoutId: input.workoutId ?? target?.id }),
+    );
     await refresh();
   };
 
@@ -108,7 +216,11 @@ export default function App() {
         skippedCount++;
         continue;
       }
-      const saved = await storage.put('workouts', makeEntity<WorkoutSession>(item));
+      const { games: drafts, ...workoutInput } = item;
+      const saved = await storage.put('workouts', makeEntity<WorkoutSession>(workoutInput));
+      for (const d of drafts ?? []) {
+        await storage.put('games', gameFromDraft(saved, d));
+      }
       seen.push(saved);
       if (!firstSavedDate) firstSavedDate = saved.date;
       savedCount++;
@@ -118,21 +230,6 @@ export default function App() {
     }
     await refresh();
     return { savedCount, skippedCount };
-  };
-
-  const deleteWorkout = async (id: string) => {
-    await storage.remove('workouts', id);
-    await refresh();
-  };
-
-  const addGame = async (input: NewGameInput) => {
-    await storage.put('games', makeEntity<GameRecord>(input));
-    await refresh();
-  };
-
-  const deleteGame = async (id: string) => {
-    await storage.remove('games', id);
-    await refresh();
   };
 
   return (
@@ -162,9 +259,13 @@ export default function App() {
             games={games}
             onAddVenue={addVenue}
             onAddOpponent={addOpponent}
-            onSaveWorkout={saveWorkout}
+            onAddWorkout={addWorkout}
+            onUpdateWorkout={updateWorkout}
             onDeleteWorkout={deleteWorkout}
+            onAddGame={addGameToWorkout}
+            onUpdateGame={updateGame}
             onDeleteGame={deleteGame}
+            onLinkGame={linkGame}
             onOpenQuickEntry={() => {
               setBoardMode('quick');
               setTab('scoreboard');
@@ -192,6 +293,7 @@ export default function App() {
             venues={venues}
             opponents={opponents}
             workouts={workouts}
+            onAddOpponent={addOpponent}
             onBatchSaveWorkouts={batchSaveWorkouts}
           />
         )}

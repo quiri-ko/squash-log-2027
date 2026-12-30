@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type {
   GameRecord,
   GameResult,
@@ -9,6 +9,8 @@ import type {
   Venue,
   WorkoutSession,
 } from '../types/squash';
+import { GameForm, RESULT_LABEL } from './GameForm';
+import type { GameDraft } from './GameForm';
 import { VenueOpponentPicker } from './VenueOpponentPicker';
 import type { NewVenueInput } from './VenueOpponentPicker';
 
@@ -26,12 +28,25 @@ interface Props {
   games: GameRecord[];
   onAddVenue: (input: NewVenueInput) => Promise<Venue>;
   onAddOpponent: (name: string) => Promise<Opponent>;
-  onSaveWorkout: (date: string, minutes: number, venueId?: string) => Promise<void>;
+  onAddWorkout: (input: {
+    date: string;
+    venueId: string;
+    durationMinutes: number;
+    startTime?: string;
+  }) => Promise<void>;
+  onUpdateWorkout: (
+    id: string,
+    patch: { venueId: string; durationMinutes: number; startTime?: string },
+  ) => Promise<void>;
   onDeleteWorkout: (id: string) => Promise<void>;
+  onAddGame: (workoutId: string, draft: GameDraft) => Promise<void>;
+  onUpdateGame: (id: string, draft: GameDraft) => Promise<void>;
   onDeleteGame: (id: string) => Promise<void>;
+  onLinkGame: (gameId: string, workoutId: string) => Promise<void>;
   /** 선택한 날짜/구장/상대를 유지한 채 스코어보드 간편 입력으로 이동 */
   onOpenQuickEntry: () => void;
 }
+
 
 interface SquashBallProps {
   size?: number;
@@ -267,7 +282,6 @@ function formatDateKo(date: string): string {
   });
 }
 
-const RESULT_LABEL = { WIN: '승', LOSS: '패', DRAW: '무' } as const;
 
 export function CalendarView({
   ctx,
@@ -278,9 +292,13 @@ export function CalendarView({
   games,
   onAddVenue,
   onAddOpponent,
-  onSaveWorkout,
+  onAddWorkout,
+  onUpdateWorkout,
   onDeleteWorkout,
+  onAddGame,
+  onUpdateGame,
   onDeleteGame,
+  onLinkGame,
   onOpenQuickEntry,
 }: Props) {
   const [month, setMonth] = useState<string>(() => ctx.date.slice(0, 7) || DEFAULT_MONTH);
@@ -290,20 +308,22 @@ export function CalendarView({
   const daysInMonth = new Date(year, mon, 0).getDate();
 
   const markersByDate = useMemo(() => {
-    // 게임이 있으면 4종 공 아이콘 표시, 게임 없이 운동 시간만 기록된 날은 스쿼시 라켓 아이콘 표시
+    // 운동 단위: 게임이 있으면 게임마다 공 아이콘, 게임이 없으면 라켓 1개. 운동에 연결 안 된 게임도 공으로 표시
     const map = new Map<string, DayMarker[]>();
-    for (const g of games) {
-      const list = map.get(g.date) ?? [];
-      list.push({ kind: 'ball', matchType: g.matchType ?? 'PRACTICE', result: g.result });
-      map.set(g.date, list);
-    }
+    const push = (date: string, m: DayMarker) => {
+      const list = map.get(date) ?? [];
+      list.push(m);
+      map.set(date, list);
+    };
+    const wIds = new Set(workouts.map((w) => w.id));
     for (const w of workouts) {
-      const existing = map.get(w.date);
-      if (!existing) {
-        map.set(w.date, [{ kind: 'racket' }]);
-      } else if (existing[0]?.kind === 'racket') {
-        existing.push({ kind: 'racket' });
-      }
+      const own = games.filter((g) => g.workoutId === w.id);
+      if (own.length === 0) push(w.date, { kind: 'racket' });
+      for (const g of own) push(w.date, { kind: 'ball', matchType: g.matchType ?? 'PRACTICE', result: g.result });
+    }
+    for (const g of games) {
+      if (g.workoutId && wIds.has(g.workoutId)) continue;
+      push(g.date, { kind: 'ball', matchType: g.matchType ?? 'PRACTICE', result: g.result });
     }
     return map;
   }, [games, workouts]);
@@ -319,11 +339,11 @@ export function CalendarView({
     };
   }, [games, workouts, month]);
 
-  const venueName = (id?: string) => venues.find((v) => v.id === id)?.name;
-  const oppName = (id?: string) => opponents.find((o) => o.id === id)?.name;
 
   const dayGames = games.filter((g) => g.date === ctx.date);
-  const dayWorkouts = workouts.filter((w) => w.date === ctx.date);
+  const dayWorkouts = workouts
+    .filter((w) => w.date === ctx.date)
+    .sort((a, b) => (a.startTime ?? "99").localeCompare(b.startTime ?? "99") || a.createdAt.localeCompare(b.createdAt));
 
   const cells: (number | null)[] = [
     ...Array<null>(firstWeekday).fill(null),
@@ -435,168 +455,420 @@ export function CalendarView({
         </span>
       </div>
 
-      <div className="panel">
-        <h3 className="panel-title">{formatDateKo(ctx.date)}</h3>
-
-        <VenueOpponentPicker
-          venues={venues}
-          opponents={opponents}
-          venueId={ctx.venueId}
-          opponentId={ctx.opponentId}
-          onVenueChange={(venueId) => onCtxChange({ venueId })}
-          onOpponentChange={(opponentId) => onCtxChange({ opponentId })}
-          onAddVenue={onAddVenue}
-          onAddOpponent={onAddOpponent}
-        />
-
-        <WorkoutForm
-          key={ctx.date}
-          date={ctx.date}
-          existing={dayWorkouts[0]}
-          venueId={ctx.venueId}
-          venueLabel={venueName(dayWorkouts[0]?.venueId)}
-          onSave={onSaveWorkout}
-          onDelete={onDeleteWorkout}
-        />
-
-        <div className="sub-head">
-          <h4 className="sub-title">단판 게임 ({dayGames.length})</h4>
-          <button
-            type="button"
-            className="btn btn-primary small"
-            aria-label="게임 추가 (스코어보드 간편 입력으로 이동)"
-            onClick={onOpenQuickEntry}
-          >
-            <Plus size={16} strokeWidth={2.4} aria-hidden="true" />
-            게임 추가
-          </button>
-        </div>
-        {dayGames.length === 0 ? (
-          <p className="empty-text">
-            이 날 기록된 게임이 없어요.{' '}
-            <button type="button" className="link-btn inline" onClick={onOpenQuickEntry}>
-              간편 입력으로 기록하기
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          </p>
-        ) : (
-          <ul className="game-list">
-            {dayGames.map((g) => {
-              const mt = g.matchType ?? 'PRACTICE';
-              return (
-                <li key={g.id} className="game-row">
-                  <SquashBall size={20} matchType={mt} result={g.result} />
-                  <span className={`badge ${g.result.toLowerCase()}`}>{RESULT_LABEL[g.result]}</span>
-                  <span className="game-score">
-                    {g.myScore} : {g.oppScore}
-                  </span>
-                  <span className="game-meta">
-                    {mt === 'TOURNAMENT' ? '대회 · ' : ''}
-                    {g.pointSystem}점제 · {oppName(g.opponentId) ?? '상대 미지정'}
-                    {venueName(g.venueId) ? ` · ${venueName(g.venueId)}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn small"
-                    aria-label="게임 기록 삭제"
-                    onClick={() => {
-                      if (window.confirm('이 게임 기록을 삭제할까요?')) void onDeleteGame(g.id);
-                    }}
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+      <DayPanel
+        date={ctx.date}
+        ctx={ctx}
+        onCtxChange={onCtxChange}
+        venues={venues}
+        opponents={opponents}
+        workouts={dayWorkouts}
+        games={games}
+        dayGames={dayGames}
+        onAddVenue={onAddVenue}
+        onAddOpponent={onAddOpponent}
+        onAddWorkout={onAddWorkout}
+        onUpdateWorkout={onUpdateWorkout}
+        onDeleteWorkout={onDeleteWorkout}
+        onAddGame={onAddGame}
+        onUpdateGame={onUpdateGame}
+        onDeleteGame={onDeleteGame}
+        onLinkGame={onLinkGame}
+        onOpenQuickEntry={onOpenQuickEntry}
+      />
     </section>
   );
 }
 
-interface WorkoutFormProps {
+interface DayPanelProps {
   date: string;
-  existing?: WorkoutSession;
-  venueId?: string;
-  venueLabel?: string;
-  onSave: (date: string, minutes: number, venueId?: string) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  ctx: SelectionContext;
+  onCtxChange: (patch: Partial<SelectionContext>) => void;
+  venues: Venue[];
+  opponents: Opponent[];
+  workouts: WorkoutSession[];
+  games: GameRecord[];
+  dayGames: GameRecord[];
+  onAddVenue: Props['onAddVenue'];
+  onAddOpponent: Props['onAddOpponent'];
+  onAddWorkout: Props['onAddWorkout'];
+  onUpdateWorkout: Props['onUpdateWorkout'];
+  onDeleteWorkout: Props['onDeleteWorkout'];
+  onAddGame: Props['onAddGame'];
+  onUpdateGame: Props['onUpdateGame'];
+  onDeleteGame: Props['onDeleteGame'];
+  onLinkGame: Props['onLinkGame'];
+  onOpenQuickEntry: () => void;
 }
 
-function WorkoutForm({ date, existing, venueId, venueLabel, onSave, onDelete }: WorkoutFormProps) {
-  const [minutes, setMinutes] = useState<string>(
-    existing ? String(existing.durationMinutes) : '',
+function DayPanel(p: DayPanelProps) {
+  const venueName = (id?: string) => p.venues.find((v) => v.id === id)?.name;
+  const workoutIds = new Set(p.workouts.map((w) => w.id));
+  const orphans = p.dayGames.filter((g) => !g.workoutId || !workoutIds.has(g.workoutId));
+
+  return (
+    <div className="panel">
+      <h3 className="panel-title">{formatDateKo(p.date)}</h3>
+
+      <div className="sub-head">
+        <h4 className="sub-title">운동 ({p.workouts.length})</h4>
+      </div>
+      {p.workouts.length === 0 && (
+        <p className="empty-text">이 날 기록된 운동이 없어요. 아래에서 운동을 추가하세요.</p>
+      )}
+      {p.workouts.map((w) => (
+        <WorkoutCard
+          {...p}
+          key={w.id}
+          workout={w}
+          venueLabel={venueName(w.venueId)}
+          games={p.dayGames.filter((g) => g.workoutId === w.id)}
+        />
+      ))}
+
+      <WorkoutEditor
+        key={`new-${p.date}-${p.workouts.length}`}
+        title="운동 추가"
+        submitLabel="운동 추가"
+        venues={p.venues}
+        opponents={p.opponents}
+        initialVenueId={p.ctx.venueId ?? p.workouts[p.workouts.length - 1]?.venueId}
+        onAddVenue={p.onAddVenue}
+        onAddOpponent={p.onAddOpponent}
+        onVenueChosen={(venueId) => p.onCtxChange({ venueId })}
+        onSubmit={(v) => p.onAddWorkout({ date: p.date, ...v })}
+      />
+
+      {orphans.length > 0 && (
+        <>
+          <div className="sub-head">
+            <h4 className="sub-title">운동에 연결되지 않은 게임 ({orphans.length})</h4>
+          </div>
+          <ul className="game-list">
+            {orphans.map((g) => (
+              <li key={g.id} className="game-row">
+                <GameLine g={g} opponents={p.opponents} venueLabel={venueName(g.venueId)} />
+                {p.workouts.length > 0 && (
+                  <select
+                    className="input small"
+                    aria-label="연결할 운동 선택"
+                    value=""
+                    onChange={(e) => e.target.value && void p.onLinkGame(g.id, e.target.value)}
+                  >
+                    <option value="">운동에 연결…</option>
+                    {p.workouts.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.startTime ?? ''} {venueName(w.venueId) ?? '구장 미지정'} · {w.durationMinutes}분
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn small"
+                  aria-label="게임 기록 삭제"
+                  onClick={() => {
+                    if (window.confirm('이 게임 기록을 삭제할까요?')) void p.onDeleteGame(g.id);
+                  }}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
   );
+}
+
+function GameLine({
+  g,
+  opponents,
+  venueLabel,
+}: {
+  g: GameRecord;
+  opponents: Opponent[];
+  venueLabel?: string;
+}) {
+  const mt = g.matchType ?? 'PRACTICE';
+  const opp = opponents.find((o) => o.id === g.opponentId)?.name;
+  return (
+    <>
+      <SquashBall size={20} matchType={mt} result={g.result} />
+      <span className={`badge ${g.result.toLowerCase()}`}>{RESULT_LABEL[g.result]}</span>
+      <span className="game-score">
+        {g.myScore} : {g.oppScore}
+      </span>
+      <span className="game-meta">
+        {mt === 'TOURNAMENT' ? '대회 · ' : ''}
+        {g.pointSystem}점제 · {opp ?? '상대 미지정'}
+        {venueLabel ? ` · ${venueLabel}` : ''}
+      </span>
+    </>
+  );
+}
+
+function WorkoutCard(
+  p: DayPanelProps & { workout: WorkoutSession; venueLabel?: string; games: GameRecord[] },
+) {
+  const { workout: w } = p;
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [editGameId, setEditGameId] = useState<string | null>(null);
+  const defaultPoints = p.venues.find((v) => v.id === w.venueId)?.defaultPoints ?? 11;
+
+  return (
+    <div className="workout workout-card">
+      {editing ? (
+        <WorkoutEditor
+          title="운동 수정"
+          submitLabel="수정 저장"
+          venues={p.venues}
+          opponents={p.opponents}
+          initialVenueId={w.venueId}
+          initialMinutes={w.durationMinutes}
+          initialStart={w.startTime}
+          onAddVenue={p.onAddVenue}
+          onAddOpponent={p.onAddOpponent}
+          onCancel={() => setEditing(false)}
+          onSubmit={async (v) => {
+            await p.onUpdateWorkout(w.id, v);
+            setEditing(false);
+          }}
+        />
+      ) : (
+        <div className="workout-head">
+          <div className="workout-info">
+            <b>{p.venueLabel ?? '구장 미지정'}</b>
+            <span className="game-meta">
+              {w.startTime ? `${w.startTime} · ` : ''}
+              {w.durationMinutes}분{w.calories ? ` · ${w.calories}kcal` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn small"
+            aria-label="운동 수정"
+            onClick={() => setEditing(true)}
+          >
+            <Pencil size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn small"
+            aria-label="운동 삭제"
+            onClick={() => {
+              if (
+                window.confirm(
+                  p.games.length > 0
+                    ? `이 운동과 안에 있는 게임 ${p.games.length}개를 모두 삭제할까요?`
+                    : '이 운동 기록을 삭제할까요?',
+                )
+              )
+                void p.onDeleteWorkout(w.id);
+            }}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <ul className="game-list nested">
+        {p.games.map((g) =>
+          editGameId === g.id ? (
+            <li key={g.id} className="game-edit">
+              <GameForm
+                opponents={p.opponents}
+                onAddOpponent={p.onAddOpponent}
+                defaultPoints={defaultPoints}
+                submitLabel="게임 수정"
+                initial={{
+                  opponentId: g.opponentId,
+                  pointSystem: g.pointSystem,
+                  matchType: g.matchType ?? 'PRACTICE',
+                  myScore: g.myScore,
+                  oppScore: g.oppScore,
+                }}
+                onSubmit={async (d) => {
+                  await p.onUpdateGame(g.id, d);
+                  setEditGameId(null);
+                }}
+                onCancel={() => setEditGameId(null)}
+              />
+            </li>
+          ) : (
+            <li key={g.id} className="game-row">
+              <GameLine g={g} opponents={p.opponents} />
+              <button
+                type="button"
+                className="icon-btn small"
+                aria-label="게임 수정"
+                onClick={() => {
+                  setAdding(false);
+                  setEditGameId(g.id);
+                }}
+              >
+                <Pencil size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn small"
+                aria-label="게임 삭제"
+                onClick={() => {
+                  if (window.confirm('이 게임을 삭제할까요?')) void p.onDeleteGame(g.id);
+                }}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </li>
+          ),
+        )}
+      </ul>
+      {p.games.length === 0 && !adding && (
+        <p className="empty-text">게임 없이 운동만 기록됨 (달력에 라켓 표시)</p>
+      )}
+
+      {adding ? (
+        <GameForm
+          opponents={p.opponents}
+          onAddOpponent={p.onAddOpponent}
+          defaultPoints={defaultPoints}
+          submitLabel="게임 추가"
+          onSubmit={async (d) => {
+            await p.onAddGame(w.id, d);
+            setAdding(false);
+          }}
+          onCancel={() => setAdding(false)}
+        />
+      ) : (
+        <div className="field-row">
+          <button
+            type="button"
+            className="btn btn-primary small"
+            onClick={() => {
+              setEditGameId(null);
+              setAdding(true);
+            }}
+          >
+            <Plus size={16} strokeWidth={2.4} aria-hidden="true" />
+            게임 추가
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost small"
+            onClick={() => {
+              p.onCtxChange({ venueId: w.venueId });
+              p.onOpenQuickEntry();
+            }}
+          >
+            스코어보드로 기록
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface WorkoutEditorProps {
+  title: string;
+  submitLabel: string;
+  venues: Venue[];
+  opponents: Opponent[];
+  initialVenueId?: string;
+  initialMinutes?: number;
+  initialStart?: string;
+  onAddVenue: (input: NewVenueInput) => Promise<Venue>;
+  onAddOpponent: (name: string) => Promise<Opponent>;
+  onVenueChosen?: (venueId: string | undefined) => void;
+  onCancel?: () => void;
+  onSubmit: (v: { venueId: string; durationMinutes: number; startTime?: string }) => Promise<void>;
+}
+
+/** 운동(구장 + 운동시간 필수) 추가/수정 공용 폼 */
+function WorkoutEditor(p: WorkoutEditorProps) {
+  const [venueId, setVenueId] = useState<string | undefined>(p.initialVenueId);
+  const [minutes, setMinutes] = useState(p.initialMinutes ? String(p.initialMinutes) : '');
+  const [start, setStart] = useState(p.initialStart ?? '');
   const [msg, setMsg] = useState('');
 
-  const save = async () => {
+  const submit = async () => {
     const n = Number(minutes);
-    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 1440) {
-      setMsg('1~1440 사이의 분(정수)을 입력하세요.');
+    if (!venueId) {
+      setMsg('구장을 선택하세요 (필수).');
       return;
     }
-    await onSave(date, n, venueId ?? existing?.venueId);
+    if (!Number.isInteger(n) || n < 1 || n > 1440) {
+      setMsg('운동 시간은 1~1440 사이의 정수(분)로 입력하세요 (필수).');
+      return;
+    }
+    await p.onSubmit({ venueId, durationMinutes: n, startTime: start || undefined });
+    setMinutes('');
+    setStart('');
     setMsg('저장했어요');
   };
 
   return (
-    <div className="workout">
-      <label className="field-label" htmlFor="workout-min">
-        운동 시간 (분)
-      </label>
+    <div className="workout-editor">
+      <label className="field-label">{p.title}</label>
+      <VenueOpponentPicker
+        venues={p.venues}
+        opponents={p.opponents}
+        venueId={venueId}
+        onVenueChange={(id) => {
+          setVenueId(id);
+          setMsg('');
+          p.onVenueChosen?.(id);
+        }}
+        onOpponentChange={() => undefined}
+        onAddVenue={p.onAddVenue}
+        onAddOpponent={p.onAddOpponent}
+        showOpponent={false}
+      />
       <div className="field-row">
         <input
-          id="workout-min"
           className="input"
           type="number"
           inputMode="numeric"
           min={1}
           max={1440}
-          placeholder="예: 60"
+          placeholder="운동 시간(분) 필수"
+          aria-label="운동 시간(분)"
           value={minutes}
           onChange={(e) => {
             setMinutes(e.target.value);
             setMsg('');
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void save();
-          }}
         />
-        <button type="button" className="btn btn-primary" onClick={save}>
-          저장
-        </button>
+        <input
+          className="input"
+          type="time"
+          aria-label="시작 시각 (선택)"
+          value={start}
+          onChange={(e) => setStart(e.target.value)}
+        />
       </div>
       <div className="chips">
         {[30, 60, 90, 120].map((m) => (
-          <button
-            key={m}
-            type="button"
-            className="chip"
-            onClick={() => {
-              setMinutes(String(m));
-              setMsg('');
-            }}
-          >
+          <button key={m} type="button" className="chip" onClick={() => setMinutes(String(m))}>
             {m}분
           </button>
         ))}
-        {existing && (
-          <button
-            type="button"
-            className="chip danger"
-            onClick={async () => {
-              await onDelete(existing.id);
-              setMinutes('');
-              setMsg('삭제했어요');
-            }}
-          >
-            운동 기록 삭제
+      </div>
+      <div className="field-row">
+        <button type="button" className="btn btn-primary" onClick={() => void submit()}>
+          {p.submitLabel}
+        </button>
+        {p.onCancel && (
+          <button type="button" className="btn btn-ghost" onClick={p.onCancel}>
+            취소
           </button>
         )}
       </div>
-      {existing && venueLabel && <p className="hint">기록된 구장: {venueLabel}</p>}
-      {msg && <p className="hint" role="status">{msg}</p>}
+      {msg && (
+        <p className="hint" role="status">
+          {msg}
+        </p>
+      )}
     </div>
   );
 }

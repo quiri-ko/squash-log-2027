@@ -34,6 +34,8 @@ export interface WorkoutSession extends BaseEntity {
 }
 
 export interface GameRecord extends BaseEntity {
+  /** 소속 운동 세션 (운동 안에 게임 리스트가 들어가는 구조). 구버전 데이터는 없을 수 있음 */
+  workoutId?: string;
   date: DateString;
   venueId?: string;
   opponentId?: string;

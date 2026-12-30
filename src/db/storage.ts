@@ -354,6 +354,7 @@ function isGame(x: unknown): x is GameRecord {
   return (
     isBase(x) &&
     isDate(x.date) &&
+    isOptStr(x.workoutId) &&
     isOptStr(x.venueId) &&
     isOptStr(x.opponentId) &&
     isPoints(x.pointSystem) &&
