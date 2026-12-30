@@ -66,11 +66,11 @@ function parseDateHeader(
   const trimmed = line.trim();
   if (!trimmed) return null;
 
-  // 1) (YYYY년)? M월 D일 (요일)?
+  // 1) (YYYY년)? M월 D일 (요일)? (OCR에서 '일'이 '%' 또는 누락되는 경우 허용)
   const ko = trimmed.match(
-    /^(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:\s*\(?\s*[월화수목금토일]\s*\)?)?(?:\s+(.*))?$/,
+    /^(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*(?:일|%|이)?(?:\s*\(?\s*[월화수목금토일]\s*\)?)?(?:\s+(.*))?$/,
   );
-  if (ko) {
+  if (ko && (trimmed.includes('일') || /[%이]\s*\(?[월화수목금토일]|\([월화수목금토일]\)/.test(trimmed))) {
     const y = ko[1] ? Number(ko[1]) : fallbackYear;
     const m = Number(ko[2]);
     const d = Number(ko[3]);
@@ -291,6 +291,17 @@ function extractDuration(
     if (m >= 1) {
       return { durationMinutes: m + (s >= 30 ? 1 : 0) };
     }
+  }
+
+  // 5-3) 첫 콜론이 누락된 HMM:SS 타이머 (예: '1:07:40' -> '107:40')
+  const hmmss = cleanedAfterTime.match(/\b([1-4])([0-5]\d):([0-5]\d)\b/);
+  if (hmmss) {
+    const mins = Number(hmmss[1]) * 60 + Number(hmmss[2]) + (Number(hmmss[3]) >= 30 ? 1 : 0);
+    return {
+      durationMinutes: mins,
+      noisy: true,
+      reason: '타이머 콜론 누락 보정',
+    };
   }
 
   // 6) 단위 누락: X시간 YY

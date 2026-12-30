@@ -120,3 +120,25 @@ test('실제 삼성 헬스 일일 합계 헤더(2:00:17 1,047 kcal)는 무시하
   assert.equal(items[2].calories, 419);
   assert.equal(items[2].needsReview, false);
 });
+
+test('실제 스샷 OCR 열화 케이스(12월 22% (화), 107:40 콜론 누락)도 날짜·시간 복원', () => {
+  const raw = `12월 22% (화) 2:10:28 1,158 kcal
+5 기 스쿼시
+107:40 612 kcal 28 6:32
+5 기 스쿼시
+1:02:48 546 kcal 오후 12:11`;
+
+  const items = parseSamsungHealthOcr(raw, 2026);
+  assert.equal(items.length, 2);
+
+  assert.equal(items[0].date, '2026-12-22');
+  assert.equal(items[0].durationMinutes, 68);
+  assert.equal(items[0].calories, 612);
+  assert.equal(items[0].needsReview, true);
+
+  assert.equal(items[1].date, '2026-12-22');
+  assert.equal(items[1].durationMinutes, 63);
+  assert.equal(items[1].startTime, '12:11');
+  assert.equal(items[1].calories, 546);
+  assert.equal(items[1].needsReview, false);
+});

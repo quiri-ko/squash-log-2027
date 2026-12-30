@@ -40,10 +40,79 @@ interface Props {
   ) => Promise<{ savedCount: number; skippedCount: number }>;
 }
 
-const DEFAULT_FALLBACK_YEAR = 2027;
+const DEFAULT_FALLBACK_YEAR = new Date().getFullYear() === 2026 ? 2026 : 2027;
+const OCR_TIMEOUT_MS = 45000;
 
 function dupKey(date: string, startTime: string | undefined, durationMinutes: number | undefined): string {
   return `${date}|${startTime ?? ''}|${durationMinutes ?? ''}`;
+}
+
+function mapOcrProgress(status: string, progress: number): { pct: number; label: string } {
+  const p = Math.max(0, Math.min(1, progress));
+  if (status.includes('loading tesseract core')) {
+    return { pct: Math.round(5 + p * 15), label: 'OCR 엔진 로딩 중...' };
+  }
+  if (status.includes('initializing tesseract')) {
+    return { pct: Math.round(20 + p * 8), label: '엔진 초기화 중...' };
+  }
+  if (status.includes('loading language')) {
+    return { pct: Math.round(28 + p * 30), label: '한국어/영어 데이터 로딩 중...' };
+  }
+  if (status.includes('initializing api')) {
+    return { pct: Math.round(58 + p * 7), label: '인식 준비 중...' };
+  }
+  if (status.includes('recognizing text')) {
+    return { pct: Math.round(65 + p * 34), label: '텍스트 인식 중...' };
+  }
+  return { pct: Math.round(5 + p * 10), label: 'OCR 인식 중...' };
+}
+
+/** 작은 스크린샷 확대 + 컬러 텍스트(파란 시간·보라 칼로리) 보존 명암 보정 */
+async function preprocessImageForOcr(file: File): Promise<Blob | File> {
+  try {
+    if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+      return file;
+    }
+    const bitmap = await createImageBitmap(file);
+    try {
+      const targetScale = bitmap.width < 1100 ? Math.min(2, 1400 / bitmap.width) : 1;
+      const maxDim = 2200;
+      const clampScale = Math.min(targetScale, maxDim / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * clampScale));
+      const h = Math.max(1, Math.round(bitmap.height * clampScale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, w, h);
+
+      const img = ctx.getImageData(0, 0, w, h);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = Math.min(d[i], d[i + 1], d[i + 2]);
+        const out = v >= 225 ? 255 : Math.max(0, Math.round(Math.pow(v / 225, 1.35) * 225));
+        d[i] = out;
+        d[i + 1] = out;
+        d[i + 2] = out;
+      }
+      ctx.putImageData(img, 0, 0);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+      return blob ?? file;
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return file;
+  }
 }
 
 export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Props) {
@@ -52,6 +121,7 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
   const [dragging, setDragging] = useState(false);
   const [recognizing, setRecognizing] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [ocrStage, setOcrStage] = useState('인식 진행률');
   const [fallbackYear, setFallbackYear] = useState<number>(DEFAULT_FALLBACK_YEAR);
   const [rawText, setRawText] = useState('');
   const [rawOpen, setRawOpen] = useState(false);
@@ -73,6 +143,11 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
   useEffect(() => {
     return () => {
       jobIdRef.current++;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
@@ -113,35 +188,79 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
     setFileName(file.name || 'clipboard-image.png');
     setRecognizing(true);
     setProgress(5);
+    setOcrStage('OCR 엔진 준비 중...');
     setRawText('');
     setItems([]);
     showToast('이미지에서 운동 기록을 인식하는 중입니다...');
 
+    let worker: { recognize: (img: Blob | File) => Promise<{ data: { text: string } }>; terminate: () => Promise<unknown> } | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      const { recognize } = await import('tesseract.js');
-      const res = await recognize(file, 'kor+eng', {
-        logger: (m: { status?: string; progress?: number }) => {
-          if (jobId !== jobIdRef.current) return;
-          if (typeof m.progress === 'number') {
-            const pct = m.status === 'recognizing text'
-              ? Math.max(15, Math.min(99, Math.round(15 + m.progress * 84)))
-              : Math.max(5, Math.min(15, Math.round(m.progress * 15)));
-            setProgress(pct);
-          }
-        },
-      });
+      const [tessMod, processed] = await Promise.all([
+        import('tesseract.js'),
+        preprocessImageForOcr(file),
+      ]);
       if (jobId !== jobIdRef.current) return;
-      const text = res.data.text ?? '';
+
+      const createWorkerFn =
+        tessMod.createWorker ??
+        (tessMod as unknown as { default?: { createWorker?: typeof tessMod.createWorker } }).default
+          ?.createWorker;
+      if (typeof createWorkerFn !== 'function') {
+        throw new Error('OCR 엔진을 불러오지 못했습니다.');
+      }
+
+      const base = `${window.location.origin}${import.meta.env.BASE_URL}tesseract`;
+
+      const ocrPromise = (async () => {
+        let workerErr: Error | null = null;
+        worker = await createWorkerFn('kor+eng', 1, {
+          workerPath: `${base}/worker.min.js`,
+          workerBlobURL: false,
+          corePath: base,
+          langPath: `${base}/lang`,
+          logger: (m: { status?: string; progress?: number }) => {
+            if (jobId !== jobIdRef.current) return;
+            const { pct, label } = mapOcrProgress(m.status ?? '', m.progress ?? 0);
+            setOcrStage(label);
+            setProgress((prev) => Math.max(prev, pct));
+          },
+          errorHandler: (err: unknown) => {
+            workerErr = err instanceof Error ? err : new Error(String(err));
+          },
+        });
+        if (workerErr) throw workerErr;
+        if (jobId !== jobIdRef.current) return '';
+        const res = await worker.recognize(processed);
+        return res.data.text ?? '';
+      })();
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('OCR 시간 초과')), OCR_TIMEOUT_MS);
+      });
+
+      const text = await Promise.race([ocrPromise, timeoutPromise]);
+      if (jobId !== jobIdRef.current) return;
       setProgress(100);
+      setOcrStage('인식 완료');
       setRawText(text);
       setRawOpen(true);
       runParse(text, 'OCR 인식');
-    } catch {
+    } catch (err) {
       if (jobId !== jobIdRef.current) return;
       setProgress(0);
+      setOcrStage('인식 실패');
       setRawOpen(true);
-      showToast('자동 OCR 인식에 실패했습니다. 아래 원문란에 텍스트를 붙여넣어 파싱할 수 있습니다.', true);
+      const detail = err instanceof Error && err.message === 'OCR 시간 초과'
+        ? '인식 시간이 초과되었습니다.'
+        : '자동 OCR 인식에 실패했습니다.';
+      showToast(`${detail} 아래 원문란에 텍스트를 붙여넣어 파싱할 수 있습니다.`, true);
     } finally {
+      if (timer) clearTimeout(timer);
+      if (worker) {
+        void (worker as { terminate: () => Promise<unknown> }).terminate().catch(() => {});
+      }
       if (jobId === jobIdRef.current) setRecognizing(false);
     }
   };
@@ -181,6 +300,7 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
     setFileName('');
     setRecognizing(false);
     setProgress(0);
+    setOcrStage('인식 진행률');
     setRawText('');
     setItems([]);
     setEditingIds({});
@@ -372,9 +492,9 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
           </div>
         )}
 
-        <div className="progress-wrap" aria-label={`인식 진행률 ${progress}%`}>
+        <div className="progress-wrap" aria-label={`${ocrStage} ${progress}%`}>
           <div className="progress-head">
-            <span className="field-label">{recognizing ? 'OCR 인식 중...' : '인식 진행률'}</span>
+            <span className="field-label">{recognizing ? ocrStage : '인식 진행률'}</span>
             <strong className="progress-pct">{progress}%</strong>
           </div>
           <div className="progress-track">
