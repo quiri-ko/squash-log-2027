@@ -142,3 +142,47 @@ test('실제 스샷 OCR 열화 케이스(12월 22% (화), 107:40 콜론 누락)�
   assert.equal(items[1].calories, 546);
   assert.equal(items[1].needsReview, false);
 });
+
+test('오후 오인식(286:32, 오후 6132, 고후) 보정 및 말미 잡숫자(2121) 오탐 방지', () => {
+  const raw = `12월 22일 (화)
+ok 스쿼시
+1:07:40 612 kcal 286:32
+b 4 스쿼시
+1:02:48 546 kcal 2121`;
+
+  const items = parseSamsungHealthOcr(raw, 2026);
+  assert.equal(items.length, 2);
+
+  assert.equal(items[0].sportLabel, '스쿼시');
+  assert.equal(items[0].startTime, '18:32');
+  assert.equal(items[0].durationMinutes, 68);
+  assert.equal(items[0].needsReview, true);
+
+  assert.equal(items[1].sportLabel, '스쿼시');
+  assert.equal(items[1].startTime, undefined);
+  assert.equal(items[1].durationMinutes, 63);
+  assert.equal(items[1].needsReview, false);
+});
+
+test('12% 22% (3) 날짜 열화 및 1007-40 타이머 변형도 2건 스쿼시로 복원', () => {
+  const raw = `12% 22% (3) 2:10:28: 1,158 keal
+b 4 스쿼시
+1007-40 612 kcal 286:32
+pb 4 스쿼시
+1:02:48 546 kcal F121`;
+
+  const items = parseSamsungHealthOcr(raw, 2026);
+  assert.equal(items.length, 2);
+
+  assert.equal(items[0].date, '2026-12-22');
+  assert.equal(items[0].sportLabel, '스쿼시');
+  assert.equal(items[0].durationMinutes, 68);
+  assert.equal(items[0].startTime, '18:32');
+  assert.equal(items[0].calories, 612);
+
+  assert.equal(items[1].date, '2026-12-22');
+  assert.equal(items[1].sportLabel, '스쿼시');
+  assert.equal(items[1].durationMinutes, 63);
+  assert.equal(items[1].calories, 546);
+  assert.equal(items[1].needsReview, false);
+});

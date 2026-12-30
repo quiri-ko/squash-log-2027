@@ -42,7 +42,7 @@ const EXCLUDED_SPORT_RE =
 const UI_CHROME_RE =
   /^(?:삼성\s*헬스|samsung\s*health|운동\s*기록|운동\s*목록|모든\s*운동|전체\s*운동|최근\s*운동|운동|필터|검색|추가|[<>‹›+|•·\-=_]{1,4})$/i;
 
-const NOISE_TOKEN_RE = /(?:^|[\s·|,])(?:P\s*=|b\s*\d{1,3}|\d{1,3}\s*b)(?=$|[\s·|,])/i;
+const NOISE_TOKEN_RE = /(?:^|[\s·|,])P\s*=(?=$|[\s·|,])/i;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -66,11 +66,16 @@ function parseDateHeader(
   const trimmed = line.trim();
   if (!trimmed) return null;
 
-  // 1) (YYYY년)? M월 D일 (요일)? (OCR에서 '일'이 '%' 또는 누락되는 경우 허용)
+  // 1) (YYYY년)? M월 D일 (요일)? (OCR에서 '월'/'일'이 '%', '이'로 깨지거나 요일이 숫자 '(3)'으로 오인식되는 경우 허용)
   const ko = trimmed.match(
-    /^(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*(?:일|%|이)?(?:\s*\(?\s*[월화수목금토일]\s*\)?)?(?:\s+(.*))?$/,
+    /^(?:(\d{4})\s*년\s*)?(\d{1,2})\s*(?:월|%)\s*(\d{1,2})\s*(?:일|%|이)?(?:\s*\(\s*[월화수목금토일0-9a-zA-Z]{1,2}\s*\))?(?:\s+(.*))?$/,
   );
-  if (ko && (trimmed.includes('일') || /[%이]\s*\(?[월화수목금토일]|\([월화수목금토일]\)/.test(trimmed))) {
+  const hasKoDateMarker =
+    trimmed.includes('일') ||
+    /월\s*\d/.test(trimmed) ||
+    /%\s*\d{1,2}\s*%?\s*\(/.test(trimmed) ||
+    /\([월화수목금토일]\)/.test(trimmed);
+  if (ko && hasKoDateMarker) {
     const y = ko[1] ? Number(ko[1]) : fallbackYear;
     const m = Number(ko[2]);
     const d = Number(ko[3]);
@@ -107,18 +112,20 @@ function parseDateHeader(
   return null;
 }
 
+const PM_MERIDIEM_RE = /^(?:오후|고후|모후|오두|PM)$/i;
+const AM_MERIDIEM_RE = /^(?:오전|고전|모전|AM)$/i;
+const MERIDIEM_SRC = '(?:오전|오후|고후|모후|오두|고전|모전|AM|PM)';
+
 function to24Hour(hour: number, meridiem?: string): number | null {
   if (!meridiem) {
     return hour >= 0 && hour <= 23 ? hour : null;
   }
-  const upper = meridiem.toUpperCase();
-  const isPm = meridiem === '오후' || upper === 'PM';
-  const isAm = meridiem === '오전' || upper === 'AM';
-  if (isPm) {
+  const m = meridiem.trim();
+  if (PM_MERIDIEM_RE.test(m)) {
     if (hour < 1 || hour > 12) return hour >= 13 && hour <= 23 ? hour : null;
     return hour === 12 ? 12 : hour + 12;
   }
-  if (isAm) {
+  if (AM_MERIDIEM_RE.test(m)) {
     if (hour < 1 || hour > 12) return hour === 0 ? 0 : null;
     return hour === 12 ? 0 : hour;
   }
@@ -129,6 +136,7 @@ interface TimeExtractResult {
   startTime?: string;
   rangeMinutes?: number;
   colonMissing?: boolean;
+  noisyMeridiem?: boolean;
   /** 시작/종료 시각 토큰을 제거한 나머지 문자열 */
   cleaned: string;
 }
@@ -138,9 +146,11 @@ function extractStartTime(text: string): TimeExtractResult {
   const withoutTimers = text.replace(/\b\d{1,2}:[0-5]\d:[0-5]\d\b/g, ' ');
 
   // 1) 정상 시간 범위: (오전/오후/AM/PM)? H:MM ~ (오전/오후/AM/PM)? H:MM
-  const rangeMatch = withoutTimers.match(
-    /(?:(오전|오후|AM|PM)\s*)?(\d{1,2})\s*[:.]\s*([0-5]\d)\s*[~\-–—]\s*(?:(오전|오후|AM|PM)\s*)?(\d{1,2})\s*[:.]\s*([0-5]\d)/i,
+  const rangeRe = new RegExp(
+    `(?:(${MERIDIEM_SRC})\\s*)?(\\d{1,2})\\s*[:.]\\s*([0-5]\\d)\\s*[~\\-–—]\\s*(?:(${MERIDIEM_SRC})\\s*)?(\\d{1,2})\\s*[:.]\\s*([0-5]\\d)`,
+    'i',
   );
+  const rangeMatch = withoutTimers.match(rangeRe);
   if (rangeMatch) {
     const sh = to24Hour(Number(rangeMatch[2]), rangeMatch[1]);
     const sm = Number(rangeMatch[3]);
@@ -158,7 +168,9 @@ function extractStartTime(text: string): TimeExtractResult {
   }
 
   // 2) 오전/오후/AM/PM + H:MM 또는 H:MM + AM/PM
-  const ampmColon = withoutTimers.match(/(오전|오후|AM|PM)\s*(\d{1,2})\s*[:.]\s*([0-5]\d)/i);
+  const ampmColon = withoutTimers.match(
+    new RegExp(`(${MERIDIEM_SRC})\\s*(\\d{1,2})\\s*[:.]\\s*([0-5]\\d)`, 'i'),
+  );
   if (ampmColon) {
     const h = to24Hour(Number(ampmColon[2]), ampmColon[1]);
     const m = Number(ampmColon[3]);
@@ -170,7 +182,9 @@ function extractStartTime(text: string): TimeExtractResult {
     }
   }
 
-  const trailingAmpm = withoutTimers.match(/(\d{1,2})\s*[:.]\s*([0-5]\d)\s*(AM|PM|오전|오후)\b/i);
+  const trailingAmpm = withoutTimers.match(
+    new RegExp(`(\\d{1,2})\\s*[:.]\\s*([0-5]\\d)\\s*(${MERIDIEM_SRC})\\b`, 'i'),
+  );
   if (trailingAmpm) {
     const h = to24Hour(Number(trailingAmpm[1]), trailingAmpm[3]);
     const m = Number(trailingAmpm[2]);
@@ -180,6 +194,18 @@ function extractStartTime(text: string): TimeExtractResult {
         cleaned: withoutTimers.replace(trailingAmpm[0], ' '),
       };
     }
+  }
+
+  // 2-2) '오후'가 '2s' / '28' / '2F' / '2%' 로 오인식된 경우 (예: '2s 6:32', '286:32')
+  const noisyPm = withoutTimers.match(/(?:^|[\s·|,])2[8sF%]\s*([1-9]|1[0-2])\s*[:.]\s*([0-5]\d)(?!\d)/);
+  if (noisyPm) {
+    const rawH = Number(noisyPm[1]);
+    const h = rawH === 12 ? 12 : rawH + 12;
+    return {
+      startTime: `${pad2(h)}:${noisyPm[2]}`,
+      noisyMeridiem: true,
+      cleaned: withoutTimers.replace(noisyPm[0], ' '),
+    };
   }
 
   // 3) 24시간제 HH:MM
@@ -193,8 +219,10 @@ function extractStartTime(text: string): TimeExtractResult {
     };
   }
 
-  // 4) 콜론 누락 + 오전/오후/AM/PM (예: '오후 730', '오전 1015', '오후 7 30')
-  const ampmSpaced = withoutTimers.match(/(오전|오후|AM|PM)\s*(\d{1,2})\s+([0-5]\d)(?!\d)/i);
+  // 4) 콜론 누락 + 오전/오후/AM/PM (예: '오후 730', '오전 1015', '오후 7 30', '오후 6132')
+  const ampmSpaced = withoutTimers.match(
+    new RegExp(`(${MERIDIEM_SRC})\\s*(\\d{1,2})\\s+([0-5]\\d)(?!\\d)`, 'i'),
+  );
   if (ampmSpaced) {
     const h = to24Hour(Number(ampmSpaced[2]), ampmSpaced[1]);
     const m = Number(ampmSpaced[3]);
@@ -207,7 +235,7 @@ function extractStartTime(text: string): TimeExtractResult {
     }
   }
 
-  const ampmCompact = withoutTimers.match(/(오전|오후|AM|PM)\s*(\d{3,4})(?!\d)/i);
+  const ampmCompact = withoutTimers.match(new RegExp(`(${MERIDIEM_SRC})\\s*(\\d{3,4})(?!\\d)`, 'i'));
   if (ampmCompact) {
     const digits = ampmCompact[2];
     const rawH = Number(digits.length === 3 ? digits.slice(0, 1) : digits.slice(0, 2));
@@ -220,11 +248,22 @@ function extractStartTime(text: string): TimeExtractResult {
         cleaned: withoutTimers.replace(ampmCompact[0], ' '),
       };
     }
+    // '오후 6132'처럼 ':' 가 '1' 로 오인식된 4자리 보정
+    if (digits.length === 4 && digits[1] === '1') {
+      const hFixed = to24Hour(Number(digits[0]), ampmCompact[1]);
+      if (hFixed !== null && m >= 0 && m <= 59) {
+        return {
+          startTime: `${pad2(hFixed)}:${pad2(m)}`,
+          colonMissing: true,
+          cleaned: withoutTimers.replace(ampmCompact[0], ' '),
+        };
+      }
+    }
   }
 
-  // 5) 콜론 누락 4자리 시각 (예: '1930 · 45분', '0830 ~ 0930') - 연도/칼로리 오탐 방지
+  // 5) 콜론 누락 4자리 시각 (예: '1930 · 45분', '0830 ~ 0930') - 끝부분 잡숫자('2121') 오탐 방지
   const compact24 = withoutTimers.match(
-    /(?:^|[\s·|,])([01]\d|2[0-3])([0-5]\d)(?=\s*(?:[~\-·|,/]|$|시간|분))/m,
+    /(?:^|[\s·|,])([01]\d|2[0-3])([0-5]\d)(?=\s*(?:[~\-·|,/]|시간|분))/,
   );
   if (compact24) {
     const combined = Number(`${compact24[1]}${compact24[2]}`);
@@ -293,8 +332,8 @@ function extractDuration(
     }
   }
 
-  // 5-3) 첫 콜론이 누락된 HMM:SS 타이머 (예: '1:07:40' -> '107:40')
-  const hmmss = cleanedAfterTime.match(/\b([1-4])([0-5]\d):([0-5]\d)\b/);
+  // 5-3) 콜론이 누락/변형된 타이머 (예: '1:07:40' -> '107:40' 또는 '1007-40')
+  const hmmss = cleanedAfterTime.match(/\b([1-4])0?([0-5]\d)[:\-]([0-5]\d)\b/);
   if (hmmss) {
     const mins = Number(hmmss[1]) * 60 + Number(hmmss[2]) + (Number(hmmss[3]) >= 30 ? 1 : 0);
     return {
@@ -319,13 +358,13 @@ function extractDuration(
     return { durationMinutes: rangeMinutes };
   }
 
-  // 8) OCR 노이즈 숫자 ('b 66', '66 b' 등)
+  // 8) OCR 노이즈 숫자 ('b 66', '66 b' 등 — 한 자리 'b 4' 아이콘 노이즈 오탐 방지 위해 10 이상)
   const bNoise =
-    fullText.match(/(?:^|[\s·|,])b\s*(\d{1,3})(?=$|[\s·|,])/i) ??
-    fullText.match(/(?:^|[\s·|,])(\d{1,3})\s*b(?=$|[\s·|,])/i);
+    fullText.match(/(?:^|[\s·|,])b\s*(\d{2,3})(?=$|[\s·|,])/i) ??
+    fullText.match(/(?:^|[\s·|,])(\d{2,3})\s*b(?=$|[\s·|,])/i);
   if (bNoise) {
     const n = Number(bNoise[1]);
-    if (n >= 1 && n <= 360) {
+    if (n >= 10 && n <= 360) {
       return {
         durationMinutes: n,
         noisy: true,
@@ -400,6 +439,7 @@ function finalizeCard(
   if (!draft.date) reasons.push('날짜 헤더 없음');
   if (draft.sport !== 'squash') reasons.push('종목명 유실');
   if (timeRes.colonMissing) reasons.push('콜론 누락 시작 시각 보정');
+  if (timeRes.noisyMeridiem) reasons.push('오후 오인식 시작 시각 보정');
   if (durRes.durationMinutes === undefined) {
     reasons.push('운동 시간 미확인');
   } else if (durRes.durationMinutes < 5 || durRes.durationMinutes > 360) {

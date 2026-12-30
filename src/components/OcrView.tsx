@@ -67,7 +67,7 @@ function mapOcrProgress(status: string, progress: number): { pct: number; label:
   return { pct: Math.round(5 + p * 10), label: 'OCR 인식 중...' };
 }
 
-/** 작은 스크린샷 확대 + 컬러 텍스트(파란 시간·보라 칼로리) 보존 명암 보정 */
+/** 작은/모바일 스크린샷 2배 확대 + 컬러·회색 텍스트(오후 시각·파란 시간·보라 칼로리) 선명화 */
 async function preprocessImageForOcr(file: File): Promise<Blob | File> {
   try {
     if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
@@ -75,8 +75,8 @@ async function preprocessImageForOcr(file: File): Promise<Blob | File> {
     }
     const bitmap = await createImageBitmap(file);
     try {
-      const targetScale = bitmap.width < 1100 ? Math.min(2, 1400 / bitmap.width) : 1;
-      const maxDim = 2200;
+      const targetScale = bitmap.width < 1200 ? Math.min(2, 2200 / bitmap.width) : 1;
+      const maxDim = 2400;
       const clampScale = Math.min(targetScale, maxDim / Math.max(bitmap.width, bitmap.height));
       const w = Math.max(1, Math.round(bitmap.width * clampScale));
       const h = Math.max(1, Math.round(bitmap.height * clampScale));
@@ -96,7 +96,7 @@ async function preprocessImageForOcr(file: File): Promise<Blob | File> {
       const d = img.data;
       for (let i = 0; i < d.length; i += 4) {
         const v = Math.min(d[i], d[i + 1], d[i + 2]);
-        const out = v >= 225 ? 255 : Math.max(0, Math.round(Math.pow(v / 225, 1.35) * 225));
+        const out = v >= 232 ? 255 : Math.max(0, Math.round(Math.pow(v / 232, 2.6) * 180));
         d[i] = out;
         d[i + 1] = out;
         d[i + 2] = out;
@@ -193,7 +193,11 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
     setItems([]);
     showToast('이미지에서 운동 기록을 인식하는 중입니다...');
 
-    let worker: { recognize: (img: Blob | File) => Promise<{ data: { text: string } }>; terminate: () => Promise<unknown> } | null = null;
+    let worker: {
+      setParameters: (p: Record<string, string>) => Promise<unknown>;
+      recognize: (img: Blob | File) => Promise<{ data: { text: string } }>;
+      terminate: () => Promise<unknown>;
+    } | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
@@ -215,7 +219,7 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
 
       const ocrPromise = (async () => {
         let workerErr: Error | null = null;
-        worker = await createWorkerFn('kor+eng', 1, {
+        const w = await createWorkerFn('kor+eng', 1, {
           workerPath: `${base}/worker.min.js`,
           workerBlobURL: false,
           corePath: base,
@@ -230,10 +234,43 @@ export function OcrView({ venues, opponents, workouts, onBatchSaveWorkouts }: Pr
             workerErr = err instanceof Error ? err : new Error(String(err));
           },
         });
+        worker = w as unknown as typeof worker;
         if (workerErr) throw workerErr;
         if (jobId !== jobIdRef.current) return '';
-        const res = await worker.recognize(processed);
-        return res.data.text ?? '';
+
+        await w.setParameters({
+          user_defined_dpi: '300',
+          preserve_interword_spaces: '1',
+        });
+        const resAuto = await w.recognize(processed);
+        let bestText = resAuto.data.text ?? '';
+        const autoParsed = parseSamsungHealthOcr(bestText, fallbackYear);
+        const autoMissingSport =
+          autoParsed.length === 0 || autoParsed.some((x) => x.sportLabel !== '스쿼시');
+
+        // 아이콘 옆 '스쿼시'가 누락된 경우 SPARSE_TEXT 모드로 1회 보조 인식 (약 0.5초)
+        if (autoMissingSport && jobId === jobIdRef.current) {
+          await w.setParameters({
+            tessedit_pageseg_mode: '11' as never,
+            user_defined_dpi: '300',
+            preserve_interword_spaces: '1',
+          });
+          const resSparse = await w.recognize(processed);
+          const sparseText = resSparse.data.text ?? '';
+          const sparseParsed = parseSamsungHealthOcr(sparseText, fallbackYear);
+          const autoScore =
+            autoParsed.filter((x) => x.sportLabel === '스쿼시').length * 10 +
+            autoParsed.filter((x) => Boolean(x.startTime)).length * 2 +
+            autoParsed.length;
+          const sparseScore =
+            sparseParsed.filter((x) => x.sportLabel === '스쿼시').length * 10 +
+            sparseParsed.filter((x) => Boolean(x.startTime)).length * 2 +
+            sparseParsed.length;
+          if (sparseScore > autoScore) {
+            bestText = sparseText;
+          }
+        }
+        return bestText;
       })();
 
       const timeoutPromise = new Promise<never>((_, reject) => {
