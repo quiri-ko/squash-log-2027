@@ -1621,3 +1621,241 @@ button svg {
   gap: 2px;
   font-size: 13px;
 }
+
+/* ---------- 라이브 스코어보드 가로/전체화면 모드 ---------- */
+body.scoreboard-fs-open {
+  overflow: hidden;
+}
+
+.board-top-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.board-top-row .seg.wide {
+  flex: 1;
+  min-width: 0;
+}
+.fs-enter-btn {
+  flex: none;
+  min-height: 40px;
+  padding: 6px 11px;
+  font-size: 13px;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.live-fs {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  width: 100vw;
+  height: 100dvh;
+  padding:
+    max(8px, env(safe-area-inset-top, 0px))
+    max(14px, env(safe-area-inset-right, 0px))
+    max(10px, env(safe-area-inset-bottom, 0px))
+    max(14px, env(safe-area-inset-left, 0px));
+  background: radial-gradient(circle at 50% 15%, #16243a 0%, #090e17 100%);
+  color: #f0f5fc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.live-fs-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.live-fs-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.fs-meta-pill,
+.fs-over-pill,
+.fs-toast-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.fs-meta-pill {
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd8ea;
+}
+.fs-over-pill {
+  background: var(--yellow);
+  color: var(--navy);
+}
+.fs-toast-pill {
+  background: rgba(10, 155, 83, 0.92);
+  color: #ffffff;
+}
+
+.live-fs-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.fs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f5fc;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.fs-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.fs-btn.primary {
+  background: var(--royal);
+  border-color: var(--royal);
+  color: #ffffff;
+}
+.fs-btn.primary.over {
+  background: #0a9b53;
+  border-color: #0a9b53;
+}
+.fs-btn.danger {
+  background: #d63b3b;
+  border-color: #d63b3b;
+  color: #ffffff;
+}
+.fs-btn.exit {
+  padding: 0 9px;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.live-fs-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.live-fs .board {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 6px;
+  margin: 0;
+}
+
+.live-fs .board-row {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  gap: clamp(10px, 2vw, 22px);
+}
+
+.live-fs .score-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 12px;
+}
+
+.live-fs .score-label {
+  flex: none;
+  color: #f0f5fc;
+  font-size: clamp(13px, 2.2vh, 17px);
+  min-height: 22px;
+}
+
+.live-fs .card {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+  container-type: size;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 18px 34px -10px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.live-fs .flip {
+  inset: 10px 8px 8px;
+  font-size: min(56cqw, 78cqh);
+}
+
+.live-fs .board-rail {
+  flex: none;
+  height: 14px;
+  margin: -8px 0 0;
+  transform: translateY(5px);
+}
+
+.live-fs .serve-col {
+  width: clamp(64px, 9vw, 88px);
+  padding-top: 24px;
+  gap: 8px;
+}
+.live-fs .serve-arrow {
+  color: #5ca2ff;
+}
+.live-fs .serve-lr {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.live-fs .serve-lr button {
+  color: #cfdbe8;
+}
+.live-fs .serve-lr button.on {
+  background: var(--royal);
+  color: #ffffff;
+}
+.live-fs .serve-lr.free {
+  border-color: #5ca2ff;
+  background: rgba(0, 102, 255, 0.22);
+}
+.live-fs .serve-lr.free button {
+  color: #8cc0ff;
+}
+.live-fs .serve-free {
+  color: #8cc0ff;
+}
+.live-fs .serve-swap {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #f0f5fc;
+}
+
+/* 좁은 화면(세로 전체화면 등)에서는 상단 버튼 텍스트를 줄여 한 줄에 수용 */
+@media (max-width: 560px) {
+  .live-fs-bar {
+    flex-wrap: wrap;
+  }
+  .fs-btn span {
+    display: none;
+  }
+  .fs-btn.primary span {
+    display: inline;
+  }
+}

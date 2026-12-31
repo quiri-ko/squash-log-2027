@@ -1,5 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Minus, Plus, RotateCcw, Undo2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  Undo2,
+} from 'lucide-react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type {
   GameRecord,
@@ -45,6 +57,26 @@ const SWIPE_PX = 28;
 const TAP_PX = 10;
 
 const RESULT_LABEL: Record<GameResult, string> = { WIN: '승', LOSS: '패', DRAW: '무' };
+
+/**
+ * 스마트폰/모바일 가로 회전 상태 감지.
+ * 세로 모드에서 가상 키보드가 올라와 높이만 줄어든 경우는 제외합니다.
+ */
+function detectPhoneLandscape(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (w <= h || h > 560) return false;
+  const orientType = window.screen?.orientation?.type;
+  if (
+    orientType &&
+    orientType.startsWith('portrait') &&
+    window.screen.width < window.screen.height
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export function judge(my: number, opp: number): GameResult {
   if (my > opp) return 'WIN';
@@ -209,15 +241,117 @@ export function FlipScoreboard({
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [isPhoneLandscape, setIsPhoneLandscape] = useState<boolean>(detectPhoneLandscape);
+  const [manualFullscreen, setManualFullscreen] = useState(false);
+  const [landscapeDismissed, setLandscapeDismissed] = useState(false);
   const toastRef = useRef<HTMLParagraphElement>(null);
+
+  const isFullscreen =
+    mode === 'live' && (manualFullscreen || (isPhoneLandscape && !landscapeDismissed));
+
+  // 폰 가로 회전 자동 감지 (세로로 되돌리면 수동 닫기 해제도 초기화)
+  useEffect(() => {
+    const syncOrientation = () => {
+      const next = detectPhoneLandscape();
+      setIsPhoneLandscape(next);
+      if (!next) setLandscapeDismissed(false);
+    };
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    const orient = window.screen?.orientation;
+    orient?.addEventListener?.('change', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+      orient?.removeEventListener?.('change', syncOrientation);
+    };
+  }, []);
+
+  // 브라우저 네이티브 Fullscreen 종료(뒤로가기/ESC) 동기화
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setManualFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    setManualFullscreen(false);
+    if (detectPhoneLandscape()) {
+      setLandscapeDismissed(true);
+    }
+    try {
+      const orient = window.screen?.orientation as
+        | (ScreenOrientation & { unlock?: () => void })
+        | undefined;
+      orient?.unlock?.();
+    } catch {
+      /* ignore */
+    }
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    }
+  }, []);
+
+  const enterFullscreen = useCallback(async () => {
+    setLandscapeDismissed(false);
+    setManualFullscreen(true);
+    try {
+      if (typeof document !== 'undefined' && !document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      }
+    } catch {
+      /* iOS Safari 등 미지원 브라우저는 CSS 전체화면 오버레이로 동작 */
+    }
+    try {
+      const orient = window.screen?.orientation as
+        | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
+        | undefined;
+      await orient?.lock?.('landscape');
+    } catch {
+      /* 회전 잠금 미지원 환경 무시 */
+    }
+  }, []);
+
+  // 전체화면 활성화 중 배경 스크롤 잠금, ESC 종료, 화면 꺼짐 방지(Wake Lock)
+  useEffect(() => {
+    if (!isFullscreen) return;
+    document.body.classList.add('scoreboard-fs-open');
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') exitFullscreen();
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    let wakeSentinel: { release: () => Promise<void> } | null = null;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    void nav.wakeLock
+      ?.request('screen')
+      .then((s) => {
+        wakeSentinel = s;
+      })
+      .catch(() => undefined);
+
+    return () => {
+      document.body.classList.remove('scoreboard-fs-open');
+      window.removeEventListener('keydown', onKeyDown);
+      void wakeSentinel?.release().catch(() => undefined);
+    };
+  }, [isFullscreen, exitFullscreen]);
 
   useEffect(() => saveDraft(live), [live]);
   useEffect(() => {
     if (!msg) return;
-    toastRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (!isFullscreen) {
+      toastRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
     const t = setTimeout(() => setMsg(''), 2500);
     return () => clearTimeout(t);
-  }, [msg]);
+  }, [msg, isFullscreen]);
   useEffect(() => {
     if (!confirmReset) return;
     const t = setTimeout(() => setConfirmReset(false), 3000);
@@ -347,112 +481,150 @@ export function FlipScoreboard({
   const qResult =
     qMy.trim() !== '' && qOpp.trim() !== '' ? judge(Number(qMy), Number(qOpp)) : null;
 
+  const renderBoard = () => (
+    <div className="board">
+      <div className="board-row">
+        <ScoreCard
+          value={live.my}
+          tone="me"
+          label="나"
+          serving={live.server === 'me'}
+          onInc={() => inc('me')}
+        />
+
+        <div className="serve-col">
+          <span className="serve-arrow" aria-hidden="true">
+            {live.server === 'me' ? (
+              <ChevronLeft size={18} strokeWidth={3} />
+            ) : (
+              <ChevronRight size={18} strokeWidth={3} />
+            )}
+          </span>
+          <button
+            type="button"
+            className="serve-s"
+            aria-label={`서브권 ${live.server === 'me' ? '나' : oppLabel}, ${live.side ?? '자유 선택'} 박스. 누르면 L/R 전환`}
+            onClick={toggleSide}
+          >
+            S
+          </button>
+          <div
+            className={`serve-lr ${live.side === null ? 'free' : ''}`}
+            role="group"
+            aria-label={live.side === null ? '서브 박스 자유 선택 (L 또는 R)' : '서브 박스'}
+          >
+            <button
+              type="button"
+              className={live.side === 'L' ? 'on' : ''}
+              aria-pressed={live.side === 'L'}
+              onClick={() => setSide('L')}
+            >
+              L
+            </button>
+            <button
+              type="button"
+              className={live.side === 'R' ? 'on' : ''}
+              aria-pressed={live.side === 'R'}
+              onClick={() => setSide('R')}
+            >
+              R
+            </button>
+          </div>
+          {live.side === null && <span className="serve-free">자유</span>}
+          <button
+            type="button"
+            className="serve-swap"
+            onClick={swapServer}
+            aria-label="서브권 교대"
+          >
+            <ArrowLeftRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+
+        <ScoreCard
+          value={live.opp}
+          tone="opp"
+          label={oppLabel}
+          serving={live.server === 'opp'}
+          onInc={() => inc('opp')}
+        />
+      </div>
+      <div className="board-rail" aria-hidden="true" />
+    </div>
+  );
+
   return (
     <section className="view" aria-label="스코어보드">
-      <div className="seg wide" role="tablist" aria-label="입력 방식">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'live'}
-          className={`seg-btn ${mode === 'live' ? 'on' : ''}`}
-          onClick={() => setMode('live')}
-        >
-          라이브 점수판
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'quick'}
-          className={`seg-btn ${mode === 'quick' ? 'on' : ''}`}
-          onClick={() => setMode('quick')}
-        >
-          간편 입력
-        </button>
+      <div className="board-top-row">
+        <div className="seg wide" role="tablist" aria-label="입력 방식">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'live'}
+            className={`seg-btn ${mode === 'live' ? 'on' : ''}`}
+            onClick={() => setMode('live')}
+          >
+            라이브 점수판
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'quick'}
+            className={`seg-btn ${mode === 'quick' ? 'on' : ''}`}
+            onClick={() => setMode('quick')}
+          >
+            간편 입력
+          </button>
+        </div>
+        {mode === 'live' && (
+          <button
+            type="button"
+            className="btn btn-ghost fs-enter-btn"
+            aria-label="라이브 점수판 전체화면"
+            title="전체화면 (가로 회전 시 자동 전환)"
+            onClick={() => void enterFullscreen()}
+          >
+            <Maximize2 size={16} aria-hidden="true" />
+            <span>전체화면</span>
+          </button>
+        )}
       </div>
 
       {mode === 'live' ? (
         <>
-          <div className="board">
-            <div className="board-row">
-              <ScoreCard
-                value={live.my}
-                tone="me"
-                label="나"
-                serving={live.server === 'me'}
-                onInc={() => inc('me')}
-              />
-
-              <div className="serve-col">
-                <span className="serve-arrow" aria-hidden="true">
-                  {live.server === 'me' ? (
-                    <ChevronLeft size={18} strokeWidth={3} />
-                  ) : (
-                    <ChevronRight size={18} strokeWidth={3} />
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="serve-s"
-                  aria-label={`서브권 ${live.server === 'me' ? '나' : oppLabel}, ${live.side ?? '자유 선택'} 박스. 누르면 L/R 전환`}
-                  onClick={toggleSide}
-                >
-                  S
-                </button>
-                <div
-                  className={`serve-lr ${live.side === null ? 'free' : ''}`}
-                  role="group"
-                  aria-label={live.side === null ? '서브 박스 자유 선택 (L 또는 R)' : '서브 박스'}
-                >
-                  <button
-                    type="button"
-                    className={live.side === 'L' ? 'on' : ''}
-                    aria-pressed={live.side === 'L'}
-                    onClick={() => setSide('L')}
-                  >
-                    L
-                  </button>
-                  <button
-                    type="button"
-                    className={live.side === 'R' ? 'on' : ''}
-                    aria-pressed={live.side === 'R'}
-                    onClick={() => setSide('R')}
-                  >
-                    R
-                  </button>
-                </div>
-                {live.side === null && <span className="serve-free">자유</span>}
-                <button type="button" className="serve-swap" onClick={swapServer} aria-label="서브권 교대">
-                  <ArrowLeftRight size={16} aria-hidden="true" />
-                </button>
-              </div>
-
-              <ScoreCard
-                value={live.opp}
-                tone="opp"
-                label={oppLabel}
-                serving={live.server === 'opp'}
-                onInc={() => inc('opp')}
-              />
-            </div>
-            <div className="board-rail" aria-hidden="true" />
-          </div>
+          {!isFullscreen && renderBoard()}
 
           <p className="hint center">
             {live.side === null
               ? '서브권 이동 · L 또는 R을 눌러 서브 위치를 선택하세요'
-              : '카드를 탭하거나 위로 스와이프하면 +1'}
+              : '카드를 탭하거나 위로 스와이프하면 +1 · 폰을 가로로 돌리면 전체화면'}
           </p>
 
           <div className="ctrl-row">
-            <button type="button" className="btn btn-ghost" disabled={history.length === 0} onClick={undo}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={history.length === 0}
+              onClick={undo}
+            >
               <Undo2 size={16} aria-hidden="true" />
               되돌리기
             </button>
-            <button type="button" className="btn btn-ghost" disabled={live.my === 0} onClick={() => dec('me')}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={live.my === 0}
+              onClick={() => dec('me')}
+            >
               <Minus size={16} aria-hidden="true" />
               나
             </button>
-            <button type="button" className="btn btn-ghost" disabled={live.opp === 0} onClick={() => dec('opp')}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={live.opp === 0}
+              onClick={() => dec('opp')}
+            >
               <Minus size={16} aria-hidden="true" />
               상대
             </button>
@@ -475,6 +647,95 @@ export function FlipScoreboard({
               {live.my} : {live.opp}
             </p>
           )}
+
+          {isFullscreen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div className="live-fs" role="dialog" aria-modal="true" aria-label="라이브 점수판 전체화면">
+                <header className="live-fs-bar">
+                  <div className="live-fs-status">
+                    <span className="fs-meta-pill">
+                      {points}점제 · {matchType === 'TOURNAMENT' ? '대회' : '연습'}
+                    </span>
+                    {msg ? (
+                      <span className="fs-toast-pill" role="status">
+                        {msg}
+                      </span>
+                    ) : (
+                      over && (
+                        <span className="fs-over-pill" role="status">
+                          게임 종료 · {RESULT_LABEL[judge(live.my, live.opp)]} ({live.my}:{live.opp})
+                        </span>
+                      )
+                    )}
+                  </div>
+
+                  <div className="live-fs-actions">
+                    <button
+                      type="button"
+                      className="fs-btn"
+                      disabled={history.length === 0}
+                      onClick={undo}
+                      aria-label="되돌리기"
+                    >
+                      <Undo2 size={15} aria-hidden="true" />
+                      <span>되돌리기</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fs-btn"
+                      disabled={live.my === 0}
+                      onClick={() => dec('me')}
+                      aria-label="내 점수 1점 감소"
+                    >
+                      <Minus size={14} aria-hidden="true" />
+                      <span>나</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fs-btn"
+                      disabled={live.opp === 0}
+                      onClick={() => dec('opp')}
+                      aria-label="상대 점수 1점 감소"
+                    >
+                      <Minus size={14} aria-hidden="true" />
+                      <span>상대</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`fs-btn ${confirmReset ? 'danger' : ''}`}
+                      onClick={reset}
+                      aria-label="점수 초기화"
+                    >
+                      <RotateCcw size={14} aria-hidden="true" />
+                      <span>{confirmReset ? '확인' : '초기화'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`fs-btn primary ${over ? 'over' : ''}`}
+                      disabled={saving || (live.my === 0 && live.opp === 0)}
+                      onClick={() => void saveLive()}
+                      aria-label="게임 기록 저장"
+                    >
+                      <Check size={15} aria-hidden="true" />
+                      <span>저장</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fs-btn exit"
+                      onClick={exitFullscreen}
+                      aria-label="전체화면 종료"
+                      title="전체화면 종료"
+                    >
+                      <Minimize2 size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                </header>
+
+                <div className="live-fs-stage">{renderBoard()}</div>
+              </div>,
+              document.body,
+            )}
         </>
       ) : (
         <div className="quick">
