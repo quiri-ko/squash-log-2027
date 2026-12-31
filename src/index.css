@@ -1859,3 +1859,300 @@ body.scoreboard-fs-open {
     display: inline;
   }
 }
+
+/* ---------- 3종 운동 구분 (개인 연습 · ㄱ자게임 · 1:1 게임) & 3S 컬러 UI ---------- */
+.stats.stats-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.stats.stats-4 .stat {
+  padding: 10px 4px;
+}
+.stats.stats-4 .stat b {
+  font-size: 21px;
+}
+.stat.stat-gcourt {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
+  border-color: #c8dcff;
+}
+.stat.stat-gcourt b {
+  color: var(--navy);
+}
+
+.g-court-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  letter-spacing: -0.05em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.g-court-badge.cell {
+  font-size: 9.5px;
+  color: var(--navy);
+  padding: 1px 1.5px;
+  border-radius: 3px;
+}
+.g-court-badge.legend {
+  font-size: 11.5px;
+  color: var(--navy);
+  background: var(--ice);
+  border: 1px solid #cddbef;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.g-court-badge.segment {
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(8, 37, 69, 0.08);
+  color: inherit;
+}
+.session-seg-btn.on .g-court-badge.segment {
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--white);
+}
+
+.cal-action-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 8px;
+  margin-top: 2px;
+}
+.cal-split-btn {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  font-size: 13px;
+  letter-spacing: -0.02em;
+}
+@media (max-width: 390px) {
+  .cal-action-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.workout-editor-anchor {
+  scroll-margin-top: 72px;
+}
+.workout-editor {
+  gap: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.workout-editor-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.session-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--white);
+  border: 1.5px solid #d4e0f0;
+  border-radius: 14px;
+  overflow: visible;
+}
+.session-seg-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 56px;
+  padding: 8px 4px;
+  background: transparent;
+  border: 0;
+  color: var(--navy);
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.session-seg-btn:first-child {
+  border-radius: 12.5px 0 0 12.5px;
+}
+.session-seg-btn:last-child {
+  border-radius: 0 12.5px 12.5px 0;
+}
+.session-seg-btn + .session-seg-btn {
+  border-left: 1px solid var(--line);
+}
+.session-seg-btn.on {
+  background: var(--royal);
+  color: var(--white);
+  z-index: 2;
+  box-shadow: 0 6px 16px rgba(0, 102, 255, 0.26);
+}
+.session-seg-btn.on + .session-seg-btn,
+.session-seg-btn.on {
+  border-left-color: transparent;
+}
+.session-seg-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.session-seg-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.session-seg-btn.on .session-seg-sub {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.g-corner-dot {
+  position: absolute;
+  top: -7px;
+  right: 6px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--yellow);
+  color: var(--navy);
+  border: 1.5px solid var(--white);
+  box-shadow: 0 2px 5px rgba(8, 37, 69, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.session-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 2px 0;
+}
+
+.workout-time-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 8px;
+}
+
+.chip.on {
+  border-color: var(--royal);
+  background: var(--royal-soft);
+  color: var(--royal);
+  font-weight: 700;
+}
+
+.workout-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: var(--ice);
+  color: var(--navy);
+  border: 1px solid #d5e2f2;
+}
+.session-pill.g_court {
+  background: #fff8e1;
+  border-color: #ffe082;
+  color: var(--navy);
+}
+.session-pill.singles_match {
+  background: var(--royal-soft);
+  border-color: #bfd6ff;
+  color: var(--royal);
+}
+.session-note {
+  font-size: 12.5px;
+}
+
+/* 통계 화면: ㄱ자게임 및 운동 종류별 집계 */
+.gcourt-highlight-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--ice) 0%, #fffdf5 100%);
+  border: 1.5px solid #d5e3f7;
+}
+.gcourt-highlight-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.gcourt-highlight-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gcourt-highlight-label b {
+  font-size: 14px;
+  color: var(--navy);
+}
+.gcourt-highlight-label small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.gcourt-highlight-nums {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+.gcourt-highlight-nums strong {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--royal);
+}
+.gcourt-highlight-nums span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.session-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.session-mini-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--ice);
+  border: 1px solid var(--line);
+}
+.session-mini-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.session-mini-item b {
+  font-size: 14px;
+  color: var(--navy);
+}
+
+.ocr-session-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}

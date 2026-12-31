@@ -109,6 +109,12 @@
           "type": "number",
           "description": "Optional burned calories (0 to 20000)"
         },
+        "sessionType": {
+          "type": "string",
+          "description": "Optional workout session category (SOLO_PRACTICE, G_COURT, or SINGLES_MATCH)",
+          "enum": ["SOLO_PRACTICE", "G_COURT", "SINGLES_MATCH"],
+          "maxLength": 20
+        },
         "matchType": {
           "type": "string",
           "description": "Optional match type (PRACTICE or TOURNAMENT)",

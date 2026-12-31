@@ -22,6 +22,7 @@ rules_version = '2';
 //   - durationMinutes: number (required, 1..1440)
 //   - startTime: string (optional, 1..10)
 //   - calories: number (optional, 0..20000)
+//   - sessionType: string (optional, 'SOLO_PRACTICE' | 'G_COURT' | 'SINGLES_MATCH')
 //   - matchType: string (optional, 'PRACTICE' | 'TOURNAMENT')
 //   - venueId: string (optional soft reference so historical workouts survive venue deletion/import, 1..128)
 //   - note: string (optional, 0..1000)
@@ -50,7 +51,7 @@ rules_version = '2';
 // - /opponents/{opponentId} -> get/list: owner; create: owner;
 //   update: owner (immutable: id, ownerId, createdAt; mutable: name, updatedAt); delete: owner.
 // - /workouts/{workoutId} -> get/list: owner; create: owner;
-//   update: owner (immutable: id, ownerId, createdAt; mutable: date, durationMinutes, startTime, calories, matchType, venueId, note, updatedAt);
+//   update: owner (immutable: id, ownerId, createdAt; mutable: date, durationMinutes, startTime, calories, sessionType, matchType, venueId, note, updatedAt);
 //   delete: owner.
 // - /games/{gameId} -> get/list: owner; create: owner;
 //   update: owner (immutable: id, ownerId, createdAt; mutable: workoutId, date, venueId, opponentId, pointSystem, matchType, myScore, oppScore, result, updatedAt);
@@ -110,6 +111,11 @@ service cloud.firestore {
       return val is string && (val == 'PRACTICE' || val == 'TOURNAMENT');
     }
 
+    function isSessionType(val) {
+      return val is string
+        && (val == 'SOLO_PRACTICE' || val == 'G_COURT' || val == 'SINGLES_MATCH');
+    }
+
     function isConsistentResult(myScore, oppScore, result) {
       return result is string
         && ((myScore > oppScore && result == 'WIN')
@@ -143,7 +149,7 @@ service cloud.firestore {
 
     function isValidWorkout(data, workoutId) {
       return hasRequiredFields(data, ['id', 'ownerId', 'date', 'durationMinutes', 'createdAt', 'updatedAt'])
-        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'date', 'durationMinutes', 'startTime', 'calories', 'matchType', 'venueId', 'note', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['id', 'ownerId', 'date', 'durationMinutes', 'startTime', 'calories', 'sessionType', 'matchType', 'venueId', 'note', 'createdAt', 'updatedAt'])
         && data.id == workoutId
         && isNonEmptyString(data.id, 128)
         && isNonEmptyString(data.ownerId, 128)
@@ -155,6 +161,7 @@ service cloud.firestore {
         && isIsoString(data.updatedAt)
         && (!('startTime' in data) || isNonEmptyString(data.startTime, 10))
         && (!('calories' in data) || (data.calories is number && data.calories >= 0 && data.calories <= 20000))
+        && (!('sessionType' in data) || isSessionType(data.sessionType))
         && (!('matchType' in data) || isMatchType(data.matchType))
         && (!('venueId' in data) || isNonEmptyString(data.venueId, 128))
         && (!('note' in data) || (data.note is string && data.note.size() <= 1000));

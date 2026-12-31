@@ -70,6 +70,13 @@ function cleanWorkoutForCloud(w: WorkoutSession, ownerId: string): Record<string
   if (typeof w.calories === 'number' && Number.isFinite(w.calories) && w.calories >= 0) {
     payload.calories = Math.min(20000, Math.round(w.calories));
   }
+  if (
+    w.sessionType === 'SOLO_PRACTICE' ||
+    w.sessionType === 'G_COURT' ||
+    w.sessionType === 'SINGLES_MATCH'
+  ) {
+    payload.sessionType = w.sessionType;
+  }
   if (w.matchType === 'PRACTICE' || w.matchType === 'TOURNAMENT') {
     payload.matchType = w.matchType;
   }

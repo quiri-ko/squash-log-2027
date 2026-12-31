@@ -106,10 +106,15 @@ export default function App() {
     ]);
     setVenues(v.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
     setOpponents(o.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
-    // 구버전 게임(workoutId 없음)을 같은 날짜의 운동에 1회 자동 연결
+    // 구버전 게임(workoutId 없음)은 같은 날짜의 1:1/레거시 운동에만 연결 (개인연습·ㄱ자게임 제외)
     for (const game of g) {
       if (game.workoutId) continue;
-      const same = w.filter((x) => x.date === game.date);
+      const same = w.filter(
+        (x) =>
+          x.date === game.date &&
+          x.sessionType !== 'G_COURT' &&
+          x.sessionType !== 'SOLO_PRACTICE',
+      );
       const t =
         same.find((x) => x.venueId && x.venueId === game.venueId) ??
         (same.length === 1 ? same[0] : undefined);
@@ -224,7 +229,14 @@ export default function App() {
     await signOutGoogle();
   };
 
-  const patchCtx = (patch: Partial<SelectionContext>) => setCtx((c) => ({ ...c, ...patch }));
+  const patchCtx = (patch: Partial<SelectionContext>) =>
+    setCtx((c) => {
+      const next = { ...c, ...patch };
+      if (patch.date && patch.date !== c.date && !('workoutId' in patch)) {
+        next.workoutId = undefined;
+      }
+      return next;
+    });
 
   const addVenue = async (input: NewVenueInput): Promise<Venue> => {
     const uid = await requireSignedInUid();
@@ -262,21 +274,28 @@ export default function App() {
     venueId: string;
     durationMinutes: number;
     startTime?: string;
-  }) => {
+    sessionType: WorkoutSession['sessionType'];
+  }): Promise<WorkoutSession | undefined> => {
     let uid: string;
     try {
       uid = await requireSignedInUid();
     } catch {
-      return;
+      return undefined;
     }
-    await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(input), uid);
+    const saved = await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(input), uid);
     await refresh();
     scheduleAutoDeviceBackup();
+    return saved;
   };
 
   const updateWorkout = async (
     id: string,
-    patch: { venueId: string; durationMinutes: number; startTime?: string },
+    patch: {
+      venueId: string;
+      durationMinutes: number;
+      startTime?: string;
+      sessionType?: WorkoutSession['sessionType'];
+    },
   ) => {
     let uid: string;
     try {
@@ -291,6 +310,7 @@ export default function App() {
       venueId: patch.venueId,
       durationMinutes: patch.durationMinutes,
       startTime: patch.startTime,
+      sessionType: patch.sessionType ?? cur.sessionType,
       updatedAt: new Date().toISOString(),
     };
     await upsertCloudRecord('workouts', next, uid);
@@ -336,6 +356,13 @@ export default function App() {
     }
     const w = (await storage.getAll('workouts')).find((x) => x.id === workoutId);
     if (!w) return;
+    if (w.sessionType !== 'SINGLES_MATCH') {
+      await upsertCloudRecord(
+        'workouts',
+        { ...w, sessionType: 'SINGLES_MATCH', updatedAt: new Date().toISOString() },
+        uid,
+      );
+    }
     await upsertCloudRecord('games', gameFromDraft(w, draft), uid);
     await refresh();
     scheduleAutoDeviceBackup();
@@ -414,15 +441,32 @@ export default function App() {
     } catch {
       return;
     }
-    const same = (await storage.getAll('workouts'))
-      .filter((w) => w.date === input.date)
+    const allWorkouts = await storage.getAll('workouts');
+    const explicitId = input.workoutId ?? ctx.workoutId;
+    const explicitWorkout = explicitId
+      ? allWorkouts.find(
+          (w) =>
+            w.id === explicitId &&
+            w.date === input.date &&
+            w.sessionType !== 'G_COURT' &&
+            w.sessionType !== 'SOLO_PRACTICE',
+        )
+      : undefined;
+    const sameSingles = allWorkouts
+      .filter(
+        (w) =>
+          w.date === input.date &&
+          w.sessionType !== 'G_COURT' &&
+          w.sessionType !== 'SOLO_PRACTICE',
+      )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const target =
-      same.find((w) => w.venueId && w.venueId === input.venueId) ??
-      (same.length === 1 ? same[0] : undefined);
+      explicitWorkout ??
+      sameSingles.find((w) => w.venueId && w.venueId === input.venueId) ??
+      (sameSingles.length === 1 ? sameSingles[0] : undefined);
     await upsertCloudRecord(
       'games',
-      makeEntity<GameRecord>({ ...input, workoutId: input.workoutId ?? target?.id }),
+      makeEntity<GameRecord>({ ...input, workoutId: target?.id }),
       uid,
     );
     await refresh();
@@ -452,16 +496,25 @@ export default function App() {
         continue;
       }
       const { games: drafts, ...workoutInput } = item;
-      const saved = await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(workoutInput), uid);
-      for (const d of drafts ?? []) {
-        await upsertCloudRecord('games', gameFromDraft(saved, d), uid);
+      const effectiveType =
+        workoutInput.sessionType ??
+        (drafts && drafts.length > 0 ? 'SINGLES_MATCH' : 'SOLO_PRACTICE');
+      const saved = await upsertCloudRecord(
+        'workouts',
+        makeEntity<WorkoutSession>({ ...workoutInput, sessionType: effectiveType }),
+        uid,
+      );
+      if (effectiveType === 'SINGLES_MATCH') {
+        for (const d of drafts ?? []) {
+          await upsertCloudRecord('games', gameFromDraft(saved, d), uid);
+        }
       }
       seen.push(saved);
       if (!firstSavedDate) firstSavedDate = saved.date;
       savedCount++;
     }
     if (firstSavedDate) {
-      setCtx((c) => ({ ...c, date: firstSavedDate }));
+      setCtx((c) => ({ ...c, date: firstSavedDate, workoutId: undefined }));
     }
     await refresh();
     scheduleAutoDeviceBackup();

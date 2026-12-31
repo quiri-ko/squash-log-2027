@@ -19,7 +19,7 @@ import {
 } from '../ocr/samsungHealthParser';
 import type { OcrParsedItem } from '../ocr/samsungHealthParser';
 import { recognizeSamsungHealthImage } from '../ocr/samsungHealthLayoutOcr';
-import type { MatchType, Opponent, Venue, WorkoutSession } from '../types/squash';
+import type { MatchType, Opponent, SessionType, Venue, WorkoutSession } from '../types/squash';
 import { GameForm, RESULT_LABEL, resultOf } from './GameForm';
 import type { GameDraft } from './GameForm';
 import { Plus, X as XIcon } from 'lucide-react';
@@ -29,6 +29,7 @@ export interface BatchWorkoutInput {
   durationMinutes: number;
   startTime?: string;
   calories?: number;
+  sessionType?: SessionType;
   matchType?: MatchType;
   venueId: string;
   note?: string;
@@ -55,6 +56,7 @@ function dupKey(date: string, startTime: string | undefined, durationMinutes: nu
 
 export function OcrView({ venues, opponents, workouts, onAddOpponent, onBatchSaveWorkouts }: Props) {
   const [gameDrafts, setGameDrafts] = useState<Record<string, GameDraft[]>>({});
+  const [sessionTypes, setSessionTypes] = useState<Record<string, SessionType>>({});
   const selectedNoVenue = (item: OcrParsedItem) => item.selected && !item.venueId;
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState('');
@@ -304,16 +306,22 @@ export function OcrView({ venues, opponents, workouts, onAddOpponent, onBatchSav
       return;
     }
 
-    const payload: BatchWorkoutInput[] = selectedItems.map((item) => ({
-      date: item.date,
-      durationMinutes: item.durationMinutes as number,
-      startTime: item.startTime || undefined,
-      calories: item.calories,
-      matchType: item.matchType,
-      venueId: item.venueId as string,
-      games: gameDrafts[item.id] ?? [],
-      note: item.calories ? `OCR (${item.calories} kcal)` : 'OCR 등록',
-    }));
+    const payload: BatchWorkoutInput[] = selectedItems.map((item) => {
+      const drafts = gameDrafts[item.id] ?? [];
+      const chosenType =
+        sessionTypes[item.id] ?? (drafts.length > 0 ? 'SINGLES_MATCH' : 'SOLO_PRACTICE');
+      return {
+        date: item.date,
+        durationMinutes: item.durationMinutes as number,
+        startTime: item.startTime || undefined,
+        calories: item.calories,
+        sessionType: chosenType,
+        matchType: item.matchType,
+        venueId: item.venueId as string,
+        games: chosenType === 'SINGLES_MATCH' ? drafts : [],
+        note: item.calories ? `OCR (${item.calories} kcal)` : 'OCR 등록',
+      };
+    });
 
     setSaving(true);
     try {
@@ -687,13 +695,62 @@ export function OcrView({ venues, opponents, workouts, onAddOpponent, onBatchSav
                           </select>
                         </div>
 
-                        <OcrGameList
-                          games={gameDrafts[item.id] ?? []}
-                          opponents={opponents}
-                          onAddOpponent={onAddOpponent}
-                          defaultPoints={venues.find((v) => v.id === item.venueId)?.defaultPoints ?? 11}
-                          onChange={(next) => setGameDrafts((prev) => ({ ...prev, [item.id]: next }))}
-                        />
+                        <div className="ocr-session-row">
+                          <span className="field-label">운동 종류</span>
+                          <div className="seg" role="radiogroup" aria-label="OCR 항목 운동 종류">
+                            {(
+                              [
+                                ['SOLO_PRACTICE', '개인 연습'],
+                                ['G_COURT', 'ㄱ자게임'],
+                                ['SINGLES_MATCH', '1:1 게임'],
+                              ] as const
+                            ).map(([val, label]) => {
+                              const curType =
+                                sessionTypes[item.id] ??
+                                ((gameDrafts[item.id]?.length ?? 0) > 0
+                                  ? 'SINGLES_MATCH'
+                                  : 'SOLO_PRACTICE');
+                              return (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={curType === val}
+                                  className={`seg-btn ${curType === val ? 'on' : ''}`}
+                                  onClick={() =>
+                                    setSessionTypes((prev) => ({ ...prev, [item.id]: val }))
+                                  }
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {(sessionTypes[item.id] ??
+                          ((gameDrafts[item.id]?.length ?? 0) > 0
+                            ? 'SINGLES_MATCH'
+                            : 'SOLO_PRACTICE')) === 'SINGLES_MATCH' ? (
+                          <OcrGameList
+                            games={gameDrafts[item.id] ?? []}
+                            opponents={opponents}
+                            onAddOpponent={onAddOpponent}
+                            defaultPoints={
+                              venues.find((v) => v.id === item.venueId)?.defaultPoints ?? 11
+                            }
+                            onChange={(next) => {
+                              setGameDrafts((prev) => ({ ...prev, [item.id]: next }));
+                              setSessionTypes((prev) => ({ ...prev, [item.id]: 'SINGLES_MATCH' }));
+                            }}
+                          />
+                        ) : (
+                          <p className="hint">
+                            {(sessionTypes[item.id] ?? 'SOLO_PRACTICE') === 'G_COURT'
+                              ? 'ㄱ자게임 · 점수 없이 운동 시간만 등록됩니다 (달력에 ‘ㄱ자’ 표시)'
+                              : '개인 연습 · 점수 없이 운동만 등록됩니다 (달력에 라켓 표시)'}
+                          </p>
+                        )}
 
                         {item.rawLine && <p className="hint ocr-raw-line">원문: {item.rawLine}</p>}
                       </li>

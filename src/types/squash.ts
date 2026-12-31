@@ -4,6 +4,7 @@ export type DateString = string;
 export type PointSystem = 11 | 15 | 21;
 export type GameResult = 'WIN' | 'LOSS' | 'DRAW';
 export type MatchType = 'PRACTICE' | 'TOURNAMENT';
+export type SessionType = 'SOLO_PRACTICE' | 'G_COURT' | 'SINGLES_MATCH';
 
 /** 모든 엔티티 공통 메타데이터 (ISO 8601 문자열). syncedAt: 서버 동기화 시각, 미동기화면 null */
 interface BaseEntity {
@@ -28,6 +29,7 @@ export interface WorkoutSession extends BaseEntity {
   durationMinutes: number;
   startTime?: string;
   calories?: number;
+  sessionType?: SessionType;
   matchType?: MatchType;
   venueId?: string;
   note?: string;
@@ -58,9 +60,36 @@ export interface ExportData {
   games: GameRecord[];
 }
 
-/** 화면 간 공유되는 현재 선택 컨텍스트 (선택 일자 / 구장 / 상대) */
+/** 화면 간 공유되는 현재 선택 컨텍스트 (선택 일자 / 구장 / 상대 / 연결 대상 1:1 운동) */
 export interface SelectionContext {
   date: DateString;
   venueId?: string;
   opponentId?: string;
+  workoutId?: string;
+}
+
+/** 구버전 데이터(sessionType 미지정) 호환을 포함한 유효 운동 종류 판별 */
+export function resolveSessionType(
+  workout: Pick<WorkoutSession, 'sessionType'>,
+  hasOwnGames: boolean,
+): SessionType {
+  if (
+    workout.sessionType === 'SOLO_PRACTICE' ||
+    workout.sessionType === 'G_COURT' ||
+    workout.sessionType === 'SINGLES_MATCH'
+  ) {
+    return workout.sessionType;
+  }
+  return hasOwnGames ? 'SINGLES_MATCH' : 'SOLO_PRACTICE';
+}
+
+/** 승률·승/패·상대전적 집계 대상(SINGLES_MATCH 소속 또는 단독 1:1 게임)인지 판별 */
+export function isSinglesMatchGame(
+  game: Pick<GameRecord, 'workoutId'>,
+  workoutsById: ReadonlyMap<string, Pick<WorkoutSession, 'sessionType'>>,
+): boolean {
+  if (!game.workoutId) return true;
+  const parent = workoutsById.get(game.workoutId);
+  if (!parent) return true;
+  return parent.sessionType !== 'G_COURT' && parent.sessionType !== 'SOLO_PRACTICE';
 }

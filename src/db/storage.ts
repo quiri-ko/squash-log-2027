@@ -389,6 +389,10 @@ function isWorkout(x: unknown): x is WorkoutSession {
     typeof x.durationMinutes === 'number' &&
     isOptStr(x.startTime) &&
     (x.calories === undefined || typeof x.calories === 'number') &&
+    (x.sessionType === undefined ||
+      x.sessionType === 'SOLO_PRACTICE' ||
+      x.sessionType === 'G_COURT' ||
+      x.sessionType === 'SINGLES_MATCH') &&
     (x.matchType === undefined || x.matchType === 'PRACTICE' || x.matchType === 'TOURNAMENT') &&
     isOptStr(x.venueId) &&
     isOptStr(x.note)
