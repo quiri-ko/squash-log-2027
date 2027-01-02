@@ -2156,3 +2156,271 @@ body.scoreboard-fs-open {
   flex-direction: column;
   gap: 5px;
 }
+
+/* ---------- 미연결 1:1 게임 드래그앤드롭 · 일괄 포함 · 연결 해제 ---------- */
+.workout-card.drop-ready {
+  border: 1.5px dashed #82b4ff;
+  border-radius: 14px;
+  padding: 10px 10px 12px;
+  background: #f8fbff;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+.workout-card.drop-hover {
+  border: 2px solid var(--royal);
+  background: #eaf3ff;
+  box-shadow: 0 0 0 4px rgba(0, 102, 255, 0.14);
+  transform: translateY(-1px);
+}
+.drop-zone-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--royal);
+  background: rgba(0, 102, 255, 0.08);
+  border: 1px dashed rgba(0, 102, 255, 0.35);
+}
+.workout-card.drop-hover .drop-zone-banner {
+  background: var(--royal);
+  color: var(--white);
+  border-style: solid;
+  border-color: var(--royal);
+}
+
+.absorb-orphans-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 1.5px dashed #9dc2ff;
+  background: #f3f8ff;
+  color: var(--royal);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.absorb-orphans-btn:active {
+  background: var(--royal-soft);
+}
+
+.orphan-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.orphan-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.drag-all-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1.5px solid #bcd5ff;
+  background: #eef5ff;
+  color: var(--royal);
+  font-size: 12px;
+  font-weight: 800;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.drag-all-pill:active {
+  cursor: grabbing;
+  background: var(--royal);
+  color: var(--white);
+}
+
+.orphan-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: var(--ice);
+  border: 1px solid #d5e2f2;
+}
+.orphan-bulk-bar .input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  font-size: 13.5px;
+}
+
+.orphan-empty-workout-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: #f5f9ff;
+  border: 1px dashed #b7d2ff;
+}
+
+.game-row.with-drag {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 8px 9px 6px;
+}
+.game-row.with-drag .game-meta {
+  flex: 1;
+}
+.game-row.is-dragging {
+  opacity: 0.42;
+  border-color: var(--royal);
+  background: #f3f8ff;
+}
+
+.drag-handle {
+  flex: none;
+  width: 28px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #8496ac;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.drag-handle:hover,
+.drag-handle:active {
+  background: var(--ice);
+  color: var(--royal);
+}
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.orphan-check-btn {
+  flex: none;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: #8fa1b7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.orphan-check-btn.checked {
+  color: var(--royal);
+}
+
+.quick-link-btn {
+  flex: none;
+  min-height: 30px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid #bfd7ff;
+  background: #eef5ff;
+  color: var(--royal);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.game-row select.orphan-link-select {
+  flex: none;
+  width: auto;
+  max-width: 118px;
+  min-height: 32px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  transform: translate(-50%, -120%);
+  pointer-events: none;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 13px;
+  border-radius: 14px;
+  background: var(--navy);
+  color: var(--white);
+  box-shadow: 0 12px 28px rgba(8, 37, 69, 0.36);
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  white-space: nowrap;
+}
+.drag-ghost.over-target {
+  background: var(--royal);
+  border-color: var(--yellow);
+}
+.drag-ghost-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+}
+.drag-ghost-sub {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.include-orphans-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #eef5ff;
+  border: 1.5px solid #bfd7ff;
+  color: var(--navy);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.include-orphans-box input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--royal);
+  flex: none;
+}
+.editor-submit-row {
+  flex-wrap: wrap;
+}
+
+.orphan-sub-head {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.game-line-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.game-line-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}

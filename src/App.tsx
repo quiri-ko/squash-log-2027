@@ -106,26 +106,6 @@ export default function App() {
     ]);
     setVenues(v.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
     setOpponents(o.sort((a, b) => a.name.localeCompare(b.name, 'ko')));
-    // 구버전 게임(workoutId 없음)은 같은 날짜의 1:1/레거시 운동에만 연결 (개인연습·ㄱ자게임 제외)
-    for (const game of g) {
-      if (game.workoutId) continue;
-      const same = w.filter(
-        (x) =>
-          x.date === game.date &&
-          x.sessionType !== 'G_COURT' &&
-          x.sessionType !== 'SOLO_PRACTICE',
-      );
-      const t =
-        same.find((x) => x.venueId && x.venueId === game.venueId) ??
-        (same.length === 1 ? same[0] : undefined);
-      if (t) {
-        game.workoutId = t.id;
-        await storage.put('games', game);
-        if (auth.currentUser) {
-          await upsertCloudRecord('games', game, auth.currentUser.uid);
-        }
-      }
-    }
     setWorkouts(w);
     setGames(g.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
     setPersistent(storage.persistent);
@@ -275,6 +255,7 @@ export default function App() {
     durationMinutes: number;
     startTime?: string;
     sessionType: WorkoutSession['sessionType'];
+    includeGameIds?: string[];
   }): Promise<WorkoutSession | undefined> => {
     let uid: string;
     try {
@@ -282,7 +263,31 @@ export default function App() {
     } catch {
       return undefined;
     }
-    const saved = await upsertCloudRecord('workouts', makeEntity<WorkoutSession>(input), uid);
+    const { includeGameIds, ...workoutFields } = input;
+    const saved = await upsertCloudRecord(
+      'workouts',
+      makeEntity<WorkoutSession>(workoutFields),
+      uid,
+    );
+    if (includeGameIds && includeGameIds.length > 0 && saved.sessionType === 'SINGLES_MATCH') {
+      const idSet = new Set(includeGameIds);
+      const allGames = await storage.getAll('games');
+      const now = new Date().toISOString();
+      for (const g of allGames) {
+        if (!idSet.has(g.id)) continue;
+        await upsertCloudRecord(
+          'games',
+          {
+            ...g,
+            workoutId: saved.id,
+            date: saved.date,
+            venueId: saved.venueId ?? g.venueId,
+            updatedAt: now,
+          },
+          uid,
+        );
+      }
+    }
     await refresh();
     scheduleAutoDeviceBackup();
     return saved;
@@ -407,25 +412,61 @@ export default function App() {
     scheduleAutoDeviceBackup();
   };
 
-  const linkGame = async (gameId: string, workoutId: string) => {
+  const linkGames = async (gameIds: string[], workoutId: string) => {
+    if (gameIds.length === 0) return;
     let uid: string;
     try {
       uid = await requireSignedInUid();
     } catch {
       return;
     }
-    const [g, w] = await Promise.all([
-      storage.getAll('games').then((a) => a.find((x) => x.id === gameId)),
-      storage.getAll('workouts').then((a) => a.find((x) => x.id === workoutId)),
+    const [allGames, allWorkouts] = await Promise.all([
+      storage.getAll('games'),
+      storage.getAll('workouts'),
     ]);
-    if (!g || !w) return;
+    const w = allWorkouts.find((x) => x.id === workoutId);
+    if (!w) return;
+    const now = new Date().toISOString();
+    if (w.sessionType !== 'SINGLES_MATCH') {
+      await upsertCloudRecord(
+        'workouts',
+        { ...w, sessionType: 'SINGLES_MATCH', updatedAt: now },
+        uid,
+      );
+    }
+    const idSet = new Set(gameIds);
+    for (const g of allGames) {
+      if (!idSet.has(g.id)) continue;
+      await upsertCloudRecord(
+        'games',
+        {
+          ...g,
+          workoutId: w.id,
+          date: w.date,
+          venueId: w.venueId ?? g.venueId,
+          updatedAt: now,
+        },
+        uid,
+      );
+    }
+    await refresh();
+    scheduleAutoDeviceBackup();
+  };
+
+  const unlinkGame = async (gameId: string) => {
+    let uid: string;
+    try {
+      uid = await requireSignedInUid();
+    } catch {
+      return;
+    }
+    const g = (await storage.getAll('games')).find((x) => x.id === gameId);
+    if (!g || !g.workoutId) return;
+    const { workoutId: _removed, ...rest } = g;
     await upsertCloudRecord(
       'games',
       {
-        ...g,
-        workoutId,
-        date: w.date,
-        venueId: w.venueId ?? g.venueId,
+        ...rest,
         updatedAt: new Date().toISOString(),
       },
       uid,
@@ -620,7 +661,8 @@ export default function App() {
             onAddGame={addGameToWorkout}
             onUpdateGame={updateGame}
             onDeleteGame={deleteGame}
-            onLinkGame={linkGame}
+            onLinkGames={linkGames}
+            onUnlinkGame={unlinkGame}
             onOpenQuickEntry={() => {
               setBoardMode('quick');
               setTab('scoreboard');

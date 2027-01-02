@@ -1,5 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  FolderInput,
+  GripVertical,
+  Pencil,
+  Plus,
+  Square,
+  Trash2,
+  Unlink2,
+  X,
+} from 'lucide-react';
 import {
   isSinglesMatchGame,
   resolveSessionType,
@@ -45,6 +59,7 @@ interface Props {
     durationMinutes: number;
     startTime?: string;
     sessionType: SessionType;
+    includeGameIds?: string[];
   }) => Promise<WorkoutSession | undefined>;
   onUpdateWorkout: (
     id: string,
@@ -59,7 +74,8 @@ interface Props {
   onAddGame: (workoutId: string, draft: GameDraft) => Promise<void>;
   onUpdateGame: (id: string, draft: GameDraft) => Promise<void>;
   onDeleteGame: (id: string) => Promise<void>;
-  onLinkGame: (gameId: string, workoutId: string) => Promise<void>;
+  onLinkGames: (gameIds: string[], workoutId: string) => Promise<void>;
+  onUnlinkGame: (gameId: string) => Promise<void>;
   /** 선택한 날짜/구장/상대를 유지한 채 스코어보드 입력으로 이동 */
   onOpenQuickEntry: () => void;
 }
@@ -446,7 +462,8 @@ export function CalendarView({
   onAddGame,
   onUpdateGame,
   onDeleteGame,
-  onLinkGame,
+  onLinkGames,
+  onUnlinkGame,
   onOpenQuickEntry,
 }: Props) {
   const [month, setMonth] = useState<string>(() => ctx.date.slice(0, 7) || DEFAULT_MONTH);
@@ -664,7 +681,8 @@ export function CalendarView({
         onAddGame={onAddGame}
         onUpdateGame={onUpdateGame}
         onDeleteGame={onDeleteGame}
-        onLinkGame={onLinkGame}
+        onLinkGames={onLinkGames}
+        onUnlinkGame={onUnlinkGame}
         onOpenQuickEntry={onOpenQuickEntry}
       />
     </section>
@@ -688,34 +706,238 @@ interface DayPanelProps {
   onAddGame: Props['onAddGame'];
   onUpdateGame: Props['onUpdateGame'];
   onDeleteGame: Props['onDeleteGame'];
-  onLinkGame: Props['onLinkGame'];
+  onLinkGames: Props['onLinkGames'];
+  onUnlinkGame: Props['onUnlinkGame'];
   onOpenQuickEntry: () => void;
+}
+
+interface DragState {
+  gameIds: string[];
+  sourceWorkoutId?: string;
+  label: string;
+  x: number;
+  y: number;
+  active: boolean;
+}
+
+function findDropWorkoutIdAt(x: number, y: number, excludeWorkoutId?: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const el = document.elementFromPoint(x, y);
+  const card = el?.closest<HTMLElement>('[data-drop-workout-id]');
+  const id = card?.dataset.dropWorkoutId ?? null;
+  if (!id || id === excludeWorkoutId) return null;
+  return id;
 }
 
 function DayPanel(p: DayPanelProps) {
   const [presetSessionType, setPresetSessionType] = useState<SessionType>('G_COURT');
-  const [presetNonce, setPresetNonce] = useState(0);
-  const editorWrapRef = useRef<HTMLDivElement>(null);
+  const [editorResetKey, setEditorResetKey] = useState(0);
+  const [selectedOrphanIds, setSelectedOrphanIds] = useState<string[]>([]);
+  const [bulkWorkoutId, setBulkWorkoutId] = useState<string>('');
+  const [editingOrphanId, setEditingOrphanId] = useState<string | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [hoverWorkoutId, setHoverWorkoutId] = useState<string | null>(null);
+  const [linkToast, setLinkToast] = useState('');
 
-  const venueName = (id?: string) => p.venues.find((v) => v.id === id)?.name;
-  const workoutIds = new Set(p.workouts.map((w) => w.id));
-  const orphans = p.dayGames.filter((g) => !g.workoutId || !workoutIds.has(g.workoutId));
-  const linkableSinglesWorkouts = p.workouts.filter(
-    (w) =>
-      resolveSessionType(
-        w,
-        p.dayGames.some((g) => g.workoutId === w.id),
-      ) === 'SINGLES_MATCH',
+  const editorWrapRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const hoverRef = useRef<string | null>(null);
+
+  const venueName = useCallback(
+    (id?: string) => p.venues.find((v) => v.id === id)?.name,
+    [p.venues],
+  );
+  const oppName = useCallback(
+    (id?: string) => p.opponents.find((o) => o.id === id)?.name ?? '상대 미지정',
+    [p.opponents],
   );
 
+  const workoutIds = useMemo(() => new Set(p.workouts.map((w) => w.id)), [p.workouts]);
+  const orphans = useMemo(
+    () => p.dayGames.filter((g) => !g.workoutId || !workoutIds.has(g.workoutId)),
+    [p.dayGames, workoutIds],
+  );
+
+  // 1:1 게임을 담을 수 있는 운동: SINGLES_MATCH + SOLO_PRACTICE (개인 연습에 넣으면 자동으로 1:1 게임 세션으로 전환)
+  const dropTargetWorkouts = useMemo(
+    () =>
+      p.workouts.filter(
+        (w) =>
+          resolveSessionType(
+            w,
+            p.dayGames.some((g) => g.workoutId === w.id),
+          ) !== 'G_COURT',
+      ),
+    [p.workouts, p.dayGames],
+  );
+
+  const singlesWorkouts = useMemo(
+    () =>
+      p.workouts.filter(
+        (w) =>
+          resolveSessionType(
+            w,
+            p.dayGames.some((g) => g.workoutId === w.id),
+          ) === 'SINGLES_MATCH',
+      ),
+    [p.workouts, p.dayGames],
+  );
+
+  const orphanIdSet = useMemo(() => new Set(orphans.map((g) => g.id)), [orphans]);
+  const validSelectedIds = useMemo(
+    () => selectedOrphanIds.filter((id) => orphanIdSet.has(id)),
+    [selectedOrphanIds, orphanIdSet],
+  );
+
+  const resolvedBulkWorkoutId = useMemo(() => {
+    if (bulkWorkoutId && dropTargetWorkouts.some((w) => w.id === bulkWorkoutId)) {
+      return bulkWorkoutId;
+    }
+    return singlesWorkouts[0]?.id ?? dropTargetWorkouts[0]?.id ?? '';
+  }, [bulkWorkoutId, dropTargetWorkouts, singlesWorkouts]);
+
+  useEffect(() => {
+    if (!linkToast) return;
+    const t = setTimeout(() => setLinkToast(''), 2600);
+    return () => clearTimeout(t);
+  }, [linkToast]);
+
+  const performLinkGames = useCallback(
+    async (gameIds: string[], targetWorkoutId: string) => {
+      if (gameIds.length === 0 || !targetWorkoutId) return;
+      const target = p.workouts.find((w) => w.id === targetWorkoutId);
+      await p.onLinkGames(gameIds, targetWorkoutId);
+      setSelectedOrphanIds((prev) => prev.filter((id) => !gameIds.includes(id)));
+      const vLabel = venueName(target?.venueId) ?? '선택한 운동';
+      setLinkToast(`${vLabel} 운동에 게임 ${gameIds.length}개를 포함했어요`);
+    },
+    [p, venueName],
+  );
+
+  // 터치(모바일) + 마우스(데스크톱) 공용 포인터 드래그앤드롭 + 상하 가장자리 자동 스크롤
+  useEffect(() => {
+    if (!drag) return;
+    dragRef.current = drag;
+
+    let rafId = 0;
+    const autoScrollTick = () => {
+      const cur = dragRef.current;
+      if (cur?.active && typeof window !== 'undefined') {
+        const edge = 105;
+        let dy = 0;
+        if (cur.y < edge) {
+          dy = -Math.max(4, Math.round((edge - cur.y) / 6));
+        } else if (cur.y > window.innerHeight - edge) {
+          dy = Math.max(4, Math.round((cur.y - (window.innerHeight - edge)) / 6));
+        }
+        if (dy !== 0) {
+          window.scrollBy(0, dy);
+          const nextHover = findDropWorkoutIdAt(cur.x, cur.y, cur.sourceWorkoutId);
+          if (hoverRef.current !== nextHover) {
+            hoverRef.current = nextHover;
+            setHoverWorkoutId(nextHover);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(autoScrollTick);
+    };
+    rafId = window.requestAnimationFrame(autoScrollTick);
+
+    const onMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+      const moved = cur.active || Math.hypot(e.clientX - cur.x, e.clientY - cur.y) > 5;
+      const next: DragState = { ...cur, x: e.clientX, y: e.clientY, active: moved };
+      dragRef.current = next;
+      setDrag(next);
+      if (moved) {
+        const nextHover = findDropWorkoutIdAt(e.clientX, e.clientY, cur.sourceWorkoutId);
+        if (hoverRef.current !== nextHover) {
+          hoverRef.current = nextHover;
+          setHoverWorkoutId(nextHover);
+        }
+      }
+    };
+
+    const finish = () => {
+      const cur = dragRef.current;
+      const targetId = hoverRef.current;
+      dragRef.current = null;
+      hoverRef.current = null;
+      setDrag(null);
+      setHoverWorkoutId(null);
+      if (cur?.active && targetId) {
+        void performLinkGames(cur.gameIds, targetId);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+    };
+  }, [Boolean(drag), performLinkGames]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startPointerDrag = (
+    e: ReactPointerEvent<HTMLElement>,
+    gameIds: string[],
+    label: string,
+    sourceWorkoutId?: string,
+  ) => {
+    if (dropTargetWorkouts.filter((w) => w.id !== sourceWorkoutId).length === 0) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    const initial: DragState = {
+      gameIds,
+      sourceWorkoutId,
+      label,
+      x: e.clientX,
+      y: e.clientY,
+      active: false,
+    };
+    dragRef.current = initial;
+    hoverRef.current = null;
+    setDrag(initial);
+  };
+
+  const startHtml5Drag = (
+    e: DragEvent<HTMLElement>,
+    gameIds: string[],
+    sourceWorkoutId?: string,
+  ) => {
+    if (dropTargetWorkouts.filter((w) => w.id !== sourceWorkoutId).length === 0) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(
+      'application/x-squash-games',
+      JSON.stringify({ gameIds, sourceWorkoutId }),
+    );
+  };
+
+  const focusWorkoutEditor = (targetType: SessionType) => {
+    setPresetSessionType(targetType);
+    setEditorResetKey((k) => k + 1);
+    setTimeout(() => {
+      editorWrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const input = editorWrapRef.current?.querySelector<HTMLInputElement>(
+        'input[type="number"]',
+      );
+      input?.focus();
+    }, 30);
+  };
+
   const focusPracticeOrGCourtForm = () => {
-    setPresetSessionType((cur) => (cur === 'SINGLES_MATCH' ? 'G_COURT' : cur));
-    setPresetNonce((n) => n + 1);
-    editorWrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    focusWorkoutEditor(presetSessionType === 'SINGLES_MATCH' ? 'G_COURT' : presetSessionType);
   };
 
   const jumpToScoreboardForSingles = () => {
-    const latestSingles = [...linkableSinglesWorkouts].reverse()[0];
+    const latestSingles = [...singlesWorkouts].reverse()[0];
     const fallbackVenueId =
       latestSingles?.venueId ?? p.ctx.venueId ?? p.workouts[p.workouts.length - 1]?.venueId;
     p.onCtxChange({
@@ -725,9 +947,43 @@ function DayPanel(p: DayPanelProps) {
     p.onOpenQuickEntry();
   };
 
+  const toggleOrphanSelect = (id: string) => {
+    setSelectedOrphanIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllOrphans = () => {
+    if (validSelectedIds.length === orphans.length) {
+      setSelectedOrphanIds([]);
+    } else {
+      setSelectedOrphanIds(orphans.map((g) => g.id));
+    }
+  };
+
+  const formatWorkoutOption = (w: WorkoutSession) => {
+    const st = resolveSessionType(
+      w,
+      p.dayGames.some((g) => g.workoutId === w.id),
+    );
+    const timePrefix = w.startTime ? `${w.startTime} ` : '';
+    return `${timePrefix}${venueName(w.venueId) ?? '구장 미지정'} · ${w.durationMinutes}분 (${SESSION_TYPE_LABEL[st]})`;
+  };
+
+  const draggingGameIdSet = useMemo(
+    () => new Set(drag?.active ? drag.gameIds : []),
+    [drag],
+  );
+
   return (
     <div className="panel">
       <h3 className="panel-title">{formatDateKo(p.date)}</h3>
+
+      {linkToast && (
+        <p className="toast" role="status">
+          {linkToast}
+        </p>
+      )}
 
       <div className="sub-head">
         <h4 className="sub-title">운동 ({p.workouts.length})</h4>
@@ -735,15 +991,287 @@ function DayPanel(p: DayPanelProps) {
       {p.workouts.length === 0 && (
         <p className="empty-text">이 날 기록된 운동이 없어요. 아래 버튼으로 운동이나 1:1 게임을 기록하세요.</p>
       )}
-      {p.workouts.map((w) => (
-        <WorkoutCard
-          {...p}
-          key={w.id}
-          workout={w}
-          venueLabel={venueName(w.venueId)}
-          games={p.dayGames.filter((g) => g.workoutId === w.id)}
-        />
-      ))}
+      {p.workouts.map((w) => {
+        const ownGames = p.dayGames.filter((g) => g.workoutId === w.id);
+        const st = resolveSessionType(w, ownGames.length > 0);
+        const canAcceptDrop = st !== 'G_COURT' && drag?.sourceWorkoutId !== w.id;
+        return (
+          <WorkoutCard
+            {...p}
+            key={w.id}
+            workout={w}
+            venueLabel={venueName(w.venueId)}
+            games={ownGames}
+            orphanIds={orphans.map((g) => g.id)}
+            canMoveGamesBetweenWorkouts={dropTargetWorkouts.length > 1}
+            isDropReady={Boolean(drag?.active && canAcceptDrop)}
+            isDropHover={hoverWorkoutId === w.id && canAcceptDrop}
+            draggingGameIdSet={draggingGameIdSet}
+            onAbsorbAllOrphans={() => void performLinkGames(orphans.map((g) => g.id), w.id)}
+            onStartGamePointerDrag={(e, g) =>
+              startPointerDrag(e, [g.id], `${g.myScore}:${g.oppScore} · ${oppName(g.opponentId)}`, w.id)
+            }
+            onStartGameHtml5Drag={(e, g) => startHtml5Drag(e, [g.id], w.id)}
+            onHtml5DragOver={(e) => {
+              if (!canAcceptDrop) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (hoverWorkoutId !== w.id) setHoverWorkoutId(w.id);
+            }}
+            onHtml5DragLeave={() => {
+              if (hoverWorkoutId === w.id) setHoverWorkoutId(null);
+            }}
+            onHtml5Drop={(e) => {
+              if (!canAcceptDrop) return;
+              e.preventDefault();
+              setHoverWorkoutId(null);
+              try {
+                const raw = e.dataTransfer.getData('application/x-squash-games');
+                if (!raw) return;
+                const parsed = JSON.parse(raw) as {
+                  gameIds?: string[];
+                  sourceWorkoutId?: string;
+                };
+                if (
+                  Array.isArray(parsed.gameIds) &&
+                  parsed.gameIds.length > 0 &&
+                  parsed.sourceWorkoutId !== w.id
+                ) {
+                  void performLinkGames(parsed.gameIds, w.id);
+                }
+              } catch {
+                /* ignore malformed drag payload */
+              }
+            }}
+          />
+        );
+      })}
+
+      {orphans.length > 0 && (
+        <div className="orphan-section">
+          <div className="sub-head orphan-sub-head">
+            <h4 className="sub-title">운동에 연결되지 않은 1:1 게임 ({orphans.length})</h4>
+            {dropTargetWorkouts.length > 0 && orphans.length > 1 && (
+              <div className="orphan-head-actions">
+                <span
+                  role="button"
+                  tabIndex={0}
+                  className="drag-all-pill"
+                  draggable
+                  aria-label={
+                    validSelectedIds.length > 0
+                      ? `선택한 게임 ${validSelectedIds.length}개 드래그하여 운동에 넣기`
+                      : `미연결 게임 전체 ${orphans.length}개 드래그하여 운동에 넣기`
+                  }
+                  onPointerDown={(e) => {
+                    const ids =
+                      validSelectedIds.length > 0 ? validSelectedIds : orphans.map((g) => g.id);
+                    startPointerDrag(e, ids, `게임 ${ids.length}개 일괄 이동`);
+                  }}
+                  onDragStart={(e) => {
+                    const ids =
+                      validSelectedIds.length > 0 ? validSelectedIds : orphans.map((g) => g.id);
+                    startHtml5Drag(e, ids);
+                  }}
+                >
+                  <GripVertical size={13} aria-hidden="true" />
+                  {validSelectedIds.length > 0
+                    ? `선택(${validSelectedIds.length}) 드래그`
+                    : `전체(${orphans.length}) 드래그`}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost small"
+                  onClick={toggleSelectAllOrphans}
+                >
+                  {validSelectedIds.length === orphans.length ? '선택 해제' : '전체 선택'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {dropTargetWorkouts.length > 0 ? (
+            <>
+              <p className="hint">
+                왼쪽 손잡이(⠿)를 끌어 바로 위 운동 카드에 놓거나, 아래에서 운동을 골라 한 번에 포함하세요.
+              </p>
+              <div className="orphan-bulk-bar">
+                <select
+                  className="input"
+                  aria-label="포함할 대상 운동 선택"
+                  value={resolvedBulkWorkoutId}
+                  onChange={(e) => setBulkWorkoutId(e.target.value)}
+                >
+                  {dropTargetWorkouts.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {formatWorkoutOption(w)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary small"
+                  disabled={!resolvedBulkWorkoutId}
+                  onClick={() => {
+                    const ids =
+                      validSelectedIds.length > 0 ? validSelectedIds : orphans.map((g) => g.id);
+                    void performLinkGames(ids, resolvedBulkWorkoutId);
+                  }}
+                >
+                  <FolderInput size={15} aria-hidden="true" />
+                  {validSelectedIds.length > 0
+                    ? `선택 ${validSelectedIds.length}개 포함`
+                    : `전체 ${orphans.length}개 포함`}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="orphan-empty-workout-box">
+              <p className="hint">
+                이 날 연결할 수 있는 운동이 아직 없어요. 아래 <b>운동 추가</b>에서 1:1 게임 운동을 저장하면 이{' '}
+                {orphans.length}개 게임을 한 번에 포함할 수 있습니다.
+              </p>
+              <button
+                type="button"
+                className="btn btn-ghost small"
+                onClick={() => focusWorkoutEditor('SINGLES_MATCH')}
+              >
+                <Plus size={15} aria-hidden="true" />
+                1:1 운동 추가하고 {orphans.length}게임 포함하기
+              </button>
+            </div>
+          )}
+
+          <ul className="game-list">
+            {orphans.map((g) => {
+              const checked = validSelectedIds.includes(g.id);
+              const isDraggingThis = draggingGameIdSet.has(g.id);
+              const defaultPts =
+                p.venues.find((v) => v.id === g.venueId)?.defaultPoints ?? 11;
+
+              if (editingOrphanId === g.id) {
+                return (
+                  <li key={g.id} className="game-edit">
+                    <GameForm
+                      opponents={p.opponents}
+                      onAddOpponent={p.onAddOpponent}
+                      defaultPoints={defaultPts}
+                      submitLabel="게임 수정"
+                      initial={{
+                        opponentId: g.opponentId,
+                        pointSystem: g.pointSystem,
+                        matchType: g.matchType ?? 'PRACTICE',
+                        myScore: g.myScore,
+                        oppScore: g.oppScore,
+                      }}
+                      onSubmit={async (d) => {
+                        await p.onUpdateGame(g.id, d);
+                        setEditingOrphanId(null);
+                      }}
+                      onCancel={() => setEditingOrphanId(null)}
+                    />
+                  </li>
+                );
+              }
+
+              return (
+                <li
+                  key={g.id}
+                  className={`game-row with-drag ${isDraggingThis ? 'is-dragging' : ''}`}
+                  draggable={dropTargetWorkouts.length > 0}
+                  onDragStart={(e) => startHtml5Drag(e, [g.id])}
+                >
+                  {dropTargetWorkouts.length > 0 && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="drag-handle"
+                      aria-label="드래그하여 위쪽 운동 카드에 포함"
+                      title="끌어서 운동 카드에 놓기"
+                      onPointerDown={(e) =>
+                        startPointerDrag(
+                          e,
+                          [g.id],
+                          `${g.myScore}:${g.oppScore} · ${oppName(g.opponentId)}`,
+                        )
+                      }
+                    >
+                      <GripVertical size={17} aria-hidden="true" />
+                    </span>
+                  )}
+
+                  {dropTargetWorkouts.length > 0 && orphans.length > 1 && (
+                    <button
+                      type="button"
+                      className={`orphan-check-btn ${checked ? 'checked' : ''}`}
+                      aria-pressed={checked}
+                      aria-label="일괄 포함 대상 선택"
+                      onClick={() => toggleOrphanSelect(g.id)}
+                    >
+                      {checked ? (
+                        <CheckSquare size={17} aria-hidden="true" />
+                      ) : (
+                        <Square size={17} aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
+
+                  <GameLine g={g} opponents={p.opponents} venueLabel={venueName(g.venueId)} />
+
+                  {dropTargetWorkouts.length === 1 && (
+                    <button
+                      type="button"
+                      className="quick-link-btn"
+                      aria-label="운동에 포함"
+                      onClick={() => void performLinkGames([g.id], dropTargetWorkouts[0].id)}
+                    >
+                      포함
+                    </button>
+                  )}
+
+                  {dropTargetWorkouts.length > 1 && (
+                    <select
+                      className="input orphan-link-select"
+                      aria-label="포함할 운동 선택"
+                      value=""
+                      onChange={(e) =>
+                        e.target.value && void performLinkGames([g.id], e.target.value)
+                      }
+                    >
+                      <option value="">포함…</option>
+                      {dropTargetWorkouts.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.startTime ?? ''} {venueName(w.venueId) ?? '구장 미지정'} · {w.durationMinutes}분
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    className="icon-btn small"
+                    aria-label="게임 수정"
+                    onClick={() => setEditingOrphanId(g.id)}
+                  >
+                    <Pencil size={15} aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="icon-btn small"
+                    aria-label="게임 기록 삭제"
+                    onClick={() => {
+                      if (window.confirm('이 게임 기록을 삭제할까요?')) void p.onDeleteGame(g.id);
+                    }}
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       <div className="cal-action-split" role="group" aria-label="운동 및 1:1 게임 기록 바로가기">
         <button
@@ -766,21 +1294,36 @@ function DayPanel(p: DayPanelProps) {
 
       <div ref={editorWrapRef} className="workout-editor-anchor">
         <WorkoutEditor
-          key={`new-${p.date}-${p.workouts.length}`}
+          key={`new-${p.date}-${p.workouts.length}-${editorResetKey}`}
           mode="create"
           title="운동 추가"
           venues={p.venues}
           opponents={p.opponents}
-          initialVenueId={p.ctx.venueId ?? p.workouts[p.workouts.length - 1]?.venueId}
+          orphanGames={orphans}
+          initialVenueId={
+            p.ctx.venueId ??
+            p.workouts[p.workouts.length - 1]?.venueId ??
+            orphans[orphans.length - 1]?.venueId
+          }
           initialSessionType={presetSessionType}
-          presetSignal={presetNonce}
           onSessionTypeChange={setPresetSessionType}
           onAddVenue={p.onAddVenue}
           onAddOpponent={p.onAddOpponent}
           onVenueChosen={(venueId) => p.onCtxChange({ venueId })}
           onSubmit={async (v) => {
-            const saved = await p.onAddWorkout({ date: p.date, ...v });
-            if (saved && v.sessionType === 'SINGLES_MATCH') {
+            const saved = await p.onAddWorkout({
+              date: p.date,
+              venueId: v.venueId,
+              durationMinutes: v.durationMinutes,
+              startTime: v.startTime,
+              sessionType: v.sessionType,
+              includeGameIds: v.includeGameIds,
+            });
+            if (saved && v.includeGameIds && v.includeGameIds.length > 0) {
+              setSelectedOrphanIds([]);
+              setLinkToast(`새 운동에 미연결 게임 ${v.includeGameIds.length}개를 함께 포함했어요`);
+            }
+            if (saved && v.sessionType === 'SINGLES_MATCH' && v.goScoreboard) {
               p.onCtxChange({
                 date: saved.date,
                 venueId: saved.venueId,
@@ -792,45 +1335,26 @@ function DayPanel(p: DayPanelProps) {
         />
       </div>
 
-      {orphans.length > 0 && (
-        <>
-          <div className="sub-head">
-            <h4 className="sub-title">운동에 연결되지 않은 1:1 게임 ({orphans.length})</h4>
-          </div>
-          <ul className="game-list">
-            {orphans.map((g) => (
-              <li key={g.id} className="game-row">
-                <GameLine g={g} opponents={p.opponents} venueLabel={venueName(g.venueId)} />
-                {linkableSinglesWorkouts.length > 0 && (
-                  <select
-                    className="input small"
-                    aria-label="연결할 1:1 운동 선택"
-                    value=""
-                    onChange={(e) => e.target.value && void p.onLinkGame(g.id, e.target.value)}
-                  >
-                    <option value="">1:1 운동에 연결…</option>
-                    {linkableSinglesWorkouts.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.startTime ?? ''} {venueName(w.venueId) ?? '구장 미지정'} · {w.durationMinutes}분
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  className="icon-btn small"
-                  aria-label="게임 기록 삭제"
-                  onClick={() => {
-                    if (window.confirm('이 게임 기록을 삭제할까요?')) void p.onDeleteGame(g.id);
-                  }}
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      {drag?.active &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`drag-ghost ${hoverWorkoutId ? 'over-target' : ''}`}
+            style={{ left: `${drag.x}px`, top: `${drag.y}px` }}
+            role="status"
+          >
+            <span className="drag-ghost-title">
+              <GripVertical size={14} aria-hidden="true" />
+              {drag.label}
+            </span>
+            <span className="drag-ghost-sub">
+              {hoverWorkoutId
+                ? '손을 떼면 이 운동에 포함됩니다!'
+                : '위쪽 운동 카드 위에 놓아주세요'}
+            </span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
@@ -849,31 +1373,59 @@ function GameLine({
   return (
     <>
       <SquashBall size={20} matchType={mt} result={g.result} />
-      <span className={`badge ${g.result.toLowerCase()}`}>{RESULT_LABEL[g.result]}</span>
-      <span className="game-score">
-        {g.myScore} : {g.oppScore}
-      </span>
-      <span className="game-meta">
-        {mt === 'TOURNAMENT' ? '대회 · ' : ''}
-        {g.pointSystem}점제 · {opp ?? '상대 미지정'}
-        {venueLabel ? ` · ${venueLabel}` : ''}
-      </span>
+      <div className="game-line-body">
+        <div className="game-line-top">
+          <span className={`badge ${g.result.toLowerCase()}`}>{RESULT_LABEL[g.result]}</span>
+          <span className="game-score">
+            {g.myScore} : {g.oppScore}
+          </span>
+        </div>
+        <span className="game-meta">
+          {mt === 'TOURNAMENT' ? '대회 · ' : ''}
+          {g.pointSystem}점제 · {opp ?? '상대 미지정'}
+          {venueLabel ? ` · ${venueLabel}` : ''}
+        </span>
+      </div>
     </>
   );
 }
 
-function WorkoutCard(
-  p: DayPanelProps & { workout: WorkoutSession; venueLabel?: string; games: GameRecord[] },
-) {
+interface WorkoutCardProps extends DayPanelProps {
+  workout: WorkoutSession;
+  venueLabel?: string;
+  games: GameRecord[];
+  orphanIds: string[];
+  canMoveGamesBetweenWorkouts: boolean;
+  isDropReady: boolean;
+  isDropHover: boolean;
+  draggingGameIdSet: ReadonlySet<string>;
+  onAbsorbAllOrphans: () => void;
+  onStartGamePointerDrag: (e: ReactPointerEvent<HTMLElement>, g: GameRecord) => void;
+  onStartGameHtml5Drag: (e: DragEvent<HTMLElement>, g: GameRecord) => void;
+  onHtml5DragOver: (e: DragEvent<HTMLDivElement>) => void;
+  onHtml5DragLeave: () => void;
+  onHtml5Drop: (e: DragEvent<HTMLDivElement>) => void;
+}
+
+function WorkoutCard(p: WorkoutCardProps) {
   const { workout: w } = p;
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [editGameId, setEditGameId] = useState<string | null>(null);
   const defaultPoints = p.venues.find((v) => v.id === w.venueId)?.defaultPoints ?? 11;
   const sessionType = resolveSessionType(w, p.games.length > 0);
+  const canAcceptGames = sessionType !== 'G_COURT';
 
   return (
-    <div className={`workout workout-card session-${sessionType.toLowerCase()}`}>
+    <div
+      className={`workout workout-card session-${sessionType.toLowerCase()} ${
+        p.isDropReady ? 'drop-ready' : ''
+      } ${p.isDropHover ? 'drop-hover' : ''}`}
+      data-drop-workout-id={canAcceptGames ? w.id : undefined}
+      onDragOver={p.onHtml5DragOver}
+      onDragLeave={p.onHtml5DragLeave}
+      onDrop={p.onHtml5Drop}
+    >
       {editing ? (
         <WorkoutEditor
           mode="edit"
@@ -938,6 +1490,19 @@ function WorkoutCard(
         </div>
       )}
 
+      {p.isDropReady && (
+        <div className="drop-zone-banner">
+          <FolderInput size={15} aria-hidden="true" />
+          <span>
+            {p.isDropHover
+              ? sessionType === 'SOLO_PRACTICE'
+                ? '여기에 놓으면 1:1 게임 운동으로 전환되며 포함됩니다'
+                : '여기에 놓아 이 운동에 포함'
+              : '여기로 게임을 끌어다 놓으세요'}
+          </span>
+        </div>
+      )}
+
       {sessionType === 'G_COURT' && (
         <p className="empty-text session-note">
           ㄱ자 게임 기록됨 (점수 없이 운동만, 달력에 ‘ㄱ자’ 표시)
@@ -945,9 +1510,21 @@ function WorkoutCard(
       )}
 
       {sessionType === 'SOLO_PRACTICE' && (
-        <p className="empty-text session-note">
-          개인 연습 기록됨 (점수 없이 운동만, 달력에 라켓 표시)
-        </p>
+        <>
+          <p className="empty-text session-note">
+            개인 연습 기록됨 (점수 없이 운동만, 달력에 라켓 표시)
+          </p>
+          {p.orphanIds.length > 0 && !editing && (
+            <button
+              type="button"
+              className="absorb-orphans-btn"
+              onClick={p.onAbsorbAllOrphans}
+            >
+              <FolderInput size={14} aria-hidden="true" />
+              미연결 1:1 게임 {p.orphanIds.length}개 이 운동에 포함 (1:1로 전환)
+            </button>
+          )}
+        </>
       )}
 
       {sessionType === 'SINGLES_MATCH' && (
@@ -977,7 +1554,26 @@ function WorkoutCard(
                     />
                   </li>
                 ) : (
-                  <li key={g.id} className="game-row">
+                  <li
+                    key={g.id}
+                    className={`game-row with-drag ${
+                      p.draggingGameIdSet.has(g.id) ? 'is-dragging' : ''
+                    }`}
+                    draggable={p.canMoveGamesBetweenWorkouts}
+                    onDragStart={(e) => p.onStartGameHtml5Drag(e, g)}
+                  >
+                    {p.canMoveGamesBetweenWorkouts && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="drag-handle"
+                        aria-label="다른 운동 카드로 드래그 이동"
+                        title="끌어서 다른 운동으로 이동"
+                        onPointerDown={(e) => p.onStartGamePointerDrag(e, g)}
+                      >
+                        <GripVertical size={16} aria-hidden="true" />
+                      </span>
+                    )}
                     <GameLine g={g} opponents={p.opponents} />
                     <button
                       type="button"
@@ -989,6 +1585,15 @@ function WorkoutCard(
                       }}
                     >
                       <Pencil size={15} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn small"
+                      aria-label="운동에서 게임 연결 해제"
+                      title="운동에서 연결 해제 (게임 기록은 유지됨)"
+                      onClick={() => void p.onUnlinkGame(g.id)}
+                    >
+                      <Unlink2 size={15} aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -1007,8 +1612,19 @@ function WorkoutCard(
           )}
           {p.games.length === 0 && !adding && (
             <p className="empty-text session-note">
-              등록된 1:1 게임 점수가 없습니다. 아래에서 바로 추가하거나 스코어보드로 기록하세요.
+              등록된 1:1 게임 점수가 없습니다. 미연결 게임을 끌어다 놓거나 아래에서 추가하세요.
             </p>
+          )}
+
+          {p.orphanIds.length > 0 && !adding && !editing && (
+            <button
+              type="button"
+              className="absorb-orphans-btn"
+              onClick={p.onAbsorbAllOrphans}
+            >
+              <FolderInput size={14} aria-hidden="true" />
+              미연결 1:1 게임 {p.orphanIds.length}개 이 운동에 모두 포함
+            </button>
           )}
 
           {adding ? (
@@ -1060,11 +1676,11 @@ interface WorkoutEditorProps {
   submitLabel?: string;
   venues: Venue[];
   opponents: Opponent[];
+  orphanGames?: GameRecord[];
   initialVenueId?: string;
   initialMinutes?: number;
   initialStart?: string;
   initialSessionType?: SessionType;
-  presetSignal?: number;
   onSessionTypeChange?: (type: SessionType) => void;
   onAddVenue: (input: NewVenueInput) => Promise<Venue>;
   onAddOpponent: (name: string) => Promise<Opponent>;
@@ -1075,6 +1691,8 @@ interface WorkoutEditorProps {
     durationMinutes: number;
     startTime?: string;
     sessionType: SessionType;
+    includeGameIds?: string[];
+    goScoreboard?: boolean;
   }) => Promise<void>;
 }
 
@@ -1086,17 +1704,15 @@ function WorkoutEditor(p: WorkoutEditorProps) {
   const [venueId, setVenueId] = useState<string | undefined>(p.initialVenueId);
   const [minutes, setMinutes] = useState(p.initialMinutes ? String(p.initialMinutes) : '');
   const [start, setStart] = useState(p.initialStart ?? '');
+  const [includeOrphans, setIncludeOrphans] = useState(true);
   const [msg, setMsg] = useState('');
-  const minutesInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!p.presetSignal) return;
-    if (sessionType === 'SINGLES_MATCH') {
-      setSessionType('G_COURT');
-      p.onSessionTypeChange?.('G_COURT');
-    }
-    minutesInputRef.current?.focus();
-  }, [p.presetSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  const orphanCount = p.orphanGames?.length ?? 0;
+  const shouldIncludeOrphans =
+    p.mode === 'create' &&
+    sessionType === 'SINGLES_MATCH' &&
+    orphanCount > 0 &&
+    includeOrphans;
 
   const chooseSessionType = (next: SessionType) => {
     setSessionType(next);
@@ -1111,9 +1727,11 @@ function WorkoutEditor(p: WorkoutEditorProps) {
         ? 'ㄱ자게임 기록 저장'
         : sessionType === 'SOLO_PRACTICE'
           ? '개인 연습 기록 저장'
-          : '1:1 운동 저장 후 스코어보드로';
+          : shouldIncludeOrphans
+            ? `1:1 운동 저장 (${orphanCount}게임 포함)`
+            : '1:1 운동 저장 후 스코어보드로';
 
-  const submit = async () => {
+  const submit = async (options?: { goScoreboard?: boolean }) => {
     const n = Number(minutes);
     if (!venueId) {
       setMsg('구장을 선택하세요 (필수).');
@@ -1123,11 +1741,16 @@ function WorkoutEditor(p: WorkoutEditorProps) {
       setMsg('운동 시간은 1~1440 사이의 정수(분)로 입력하세요 (필수).');
       return;
     }
+    const goScoreboard =
+      options?.goScoreboard ??
+      (p.mode === 'create' && sessionType === 'SINGLES_MATCH' && !shouldIncludeOrphans);
     await p.onSubmit({
       venueId,
       durationMinutes: n,
       startTime: start || undefined,
       sessionType,
+      includeGameIds: shouldIncludeOrphans ? p.orphanGames?.map((g) => g.id) : undefined,
+      goScoreboard,
     });
     setMinutes('');
     setStart('');
@@ -1136,7 +1759,7 @@ function WorkoutEditor(p: WorkoutEditorProps) {
         ? 'ㄱ자게임 운동을 저장했어요'
         : sessionType === 'SOLO_PRACTICE'
           ? '개인 연습 운동을 저장했어요'
-          : '저장했어요',
+          : '1:1 운동을 저장했어요',
     );
   };
 
@@ -1207,12 +1830,25 @@ function WorkoutEditor(p: WorkoutEditorProps) {
           {sessionType === 'SINGLES_MATCH' && (
             <p className="hint">
               {p.mode === 'create'
-                ? '※ 운동 시간을 저장한 뒤 스코어보드로 이동해 1:1 점수를 기록합니다 (달력에 승/패 공 표시)'
+                ? orphanCount > 0
+                  ? '※ 이미 기록된 미연결 1:1 게임을 새 운동에 바로 묶어 저장할 수 있습니다'
+                  : '※ 운동 시간을 저장한 뒤 스코어보드로 이동하거나, 운동만 먼저 저장할 수 있습니다'
                 : '※ 1:1 게임 점수·승패 및 상대 전적이 집계되는 운동 세션입니다'}
             </p>
           )}
         </div>
       </div>
+
+      {p.mode === 'create' && sessionType === 'SINGLES_MATCH' && orphanCount > 0 && (
+        <label className="include-orphans-box">
+          <input
+            type="checkbox"
+            checked={includeOrphans}
+            onChange={(e) => setIncludeOrphans(e.target.checked)}
+          />
+          <span>이 날의 미연결 1:1 게임 {orphanCount}개를 이 운동에 바로 포함</span>
+        </label>
+      )}
 
       <VenueOpponentPicker
         venues={p.venues}
@@ -1235,7 +1871,6 @@ function WorkoutEditor(p: WorkoutEditorProps) {
             운동 시간(분)
           </label>
           <input
-            ref={minutesInputRef}
             id={`dur-input-${p.mode}`}
             className="input"
             type="number"
@@ -1282,10 +1917,19 @@ function WorkoutEditor(p: WorkoutEditorProps) {
         ))}
       </div>
 
-      <div className="field-row">
+      <div className="field-row editor-submit-row">
         <button type="button" className="btn btn-primary" onClick={() => void submit()}>
           {p.submitLabel ?? defaultSubmitLabel}
         </button>
+        {p.mode === 'create' && sessionType === 'SINGLES_MATCH' && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void submit({ goScoreboard: shouldIncludeOrphans })}
+          >
+            {shouldIncludeOrphans ? '저장 후 스코어보드로' : '운동만 먼저 저장'}
+          </button>
+        )}
         {p.onCancel && (
           <button type="button" className="btn btn-ghost" onClick={p.onCancel}>
             취소
